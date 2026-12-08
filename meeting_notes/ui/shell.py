@@ -129,6 +129,12 @@ class Shell(QMainWindow):
         self.sync = SyncScheduler(repo, cfg, self)
         self.sync.start()
 
+        # Calendars (private iCal links): which meeting is on now, for the
+        # Record page and the call prompt. Before the pages, which listen to it.
+        from .calendar_service import CalendarService
+        self.calendar = CalendarService(cfg, self)
+        self.calendar.start()
+
         self.home = HomePage(self, repo, cfg, theme)
         self.record = RecordPage(self, repo, cfg, theme)
         self.detail = DetailPage(self, repo, cfg, theme)
@@ -707,8 +713,12 @@ class Shell(QMainWindow):
             return
         from .call_watcher import CallToast
         who = apps[0] if apps else "another app"
+        event = self.calendar.current_event(exclude=self.record.calendar_used())
+        message = (f"Looks like “{event.title}” just started in {who}. Record it with Earshot?"
+                   if event is not None else
+                   f"Looks like a call just started in {who}. Record it with Earshot?")
         self._call_toast = CallToast(
-            f"Looks like a call just started in {who}. Record it with Earshot?",
+            message,
             accept_text="Record now",
             on_accept=self._record_from_prompt,
             on_dismiss=self.call_watcher.snooze_until_idle,
@@ -1119,4 +1129,5 @@ class Shell(QMainWindow):
         update_dialog.shutdown()  # join any cancelled installer download too
         workers.join_all()
         self.sync.shutdown()
+        self.calendar.shutdown()
         event.accept()

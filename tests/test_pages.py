@@ -1,7 +1,7 @@
 """Tests for the sidebar + pages: the PROJECTS section, the sidebar bottom
 cluster (Settings nav, Help button, account card), the sidebar collapse
-toggle, and the pages now embedded in Settings: Integrations (Todoist +
-Webhook) and Account (display name, Earshot Plus pitch, storage folder).
+toggle, and the pages now embedded in Settings: Integrations (Calendar,
+Slack, Notion, Todoist and Webhook) and Account (display name, Earshot Plus pitch, storage folder).
 
 Run:  QT_QPA_PLATFORM=offscreen python tests/test_pages.py
 """
@@ -214,12 +214,14 @@ def main() -> int:
     check("test button disabled during the test then re-enabled", ipage.todoist_test_btn.isEnabled())
     check("test-connection updates the status label", "Could not connect" in ipage.todoist_test_label.text())
 
-    print("== Integrations page: 'More coming soon' card lists Slack/Notion/Calendar ==")
+    print("== Integrations page: Slack, Notion and Calendar are real cards now ==")
     from PySide6.QtWidgets import QLabel as _QLabel
     all_labels = [w.text() for w in ipage.findChildren(_QLabel)]
     for name in ("Slack", "Notion", "Calendar"):
-        check(f"coming-soon card mentions {name}", any(name == t for t in all_labels))
-    check("a 'Coming soon' chip is present", any("Coming soon" in t for t in all_labels))
+        check(f"a {name} card", any(name == t for t in all_labels))
+    check("nothing is marked 'Coming soon'", not any("Coming soon" in t for t in all_labels))
+    check("each has its settings", all(hasattr(ipage, a) for a in (
+        "slack_url", "notion_token", "notion_db", "cal_url")))
     int_repo.close()
 
     # ---------------------------------------------------------------

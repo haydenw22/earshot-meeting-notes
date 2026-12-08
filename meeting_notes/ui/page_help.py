@@ -105,11 +105,21 @@ _SECTIONS: list[tuple[str, str, list[tuple[str, str]]]] = [
          "and agendas, not just meeting names."),
     ]),
     ("zap", "Integrations", [
+        ("Calendar",
+         "Connect your calendar's private iCal link in Settings, then Integrations. "
+         "When you start recording, Earshot names the meeting after the event that's "
+         "on and fills in who's attending. Change picks a different event."),
+        ("Slack",
+         "Paste a Slack webhook link to post a meeting's notes to a channel, from "
+         "Send to on its page or automatically when notes are ready."),
+        ("Notion",
+         "Connect a Notion database and each meeting becomes a page in it, with the "
+         "action items as to-dos. Update in Notion rewrites the page with the latest notes."),
         ("Todoist",
-         "Send accepted action items (due dates included) to Todoist from any "
-         "meeting's page. Set your token in Settings, then Integrations."),
+         "Send accepted action items (due dates included) to Todoist from Send to on "
+         "any meeting's page. Set your token in Settings, then Integrations."),
         ("Webhook",
-         "POST each finished meeting as JSON to any URL. Zapier, Make, n8n, Slack "
+         "POST each finished meeting as JSON to any URL. Zapier, Make, n8n "
          "or your own automation can take it from there."),
     ]),
     ("info", "Troubleshooting", [

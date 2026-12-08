@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QListWidgetItem,
+    QMenu,
     QMessageBox,
     QPlainTextEdit,
     QProgressBar,
@@ -177,8 +178,20 @@ class RecordPage(QWidget):
         self._mic_seen = False   # has the mic channel ever produced real audio?
         self._them_seen = False  # has the system-audio channel?
         self.overlay: RecordingOverlay | None = None
+        # Calendar: the event this recording is for (an integrations.
+        # calendar_feed.Event), the attendees text it filled in (so a later
+        # change can tell the user's typing from ours), whether it was picked
+        # automatically, and events already recorded or turned down this session.
+        self._cal_event = None
+        self._cal_fill = ""
+        self._cal_auto = False
+        self._cal_used: set = set()
+        self._cal_dismissed: set = set()
         self._human_date, self._iso_date = today_pair()
         self._build()
+        cal = getattr(shell, "calendar", None)
+        if cal is not None and hasattr(cal, "updated"):
+            cal.updated.connect(self._on_calendar_updated)
         # scrolling the page must never change a combo it passes over
         calm_scroll_children(self)
 
@@ -216,6 +229,32 @@ class RecordPage(QWidget):
         date_row.addWidget(self.date_label)
         date_row.addStretch(1)
         sl.addLayout(date_row)
+        # calendar strip: the meeting on now, from the user's calendars
+        self.cal_strip = QFrame()
+        self.cal_strip.setObjectName("CalStrip")
+        cs = QHBoxLayout(self.cal_strip)
+        cs.setContentsMargins(12, 8, 8, 8)
+        cs.setSpacing(10)
+        self.cal_icon = QLabel()
+        self.cal_icon.setFixedWidth(18)
+        self.cal_text = QLabel("")
+        self.cal_text.setObjectName("CalText")
+        self.cal_text.setTextFormat(Qt.TextFormat.PlainText)  # event titles are other people's text
+        self.cal_text.setWordWrap(True)
+        self.cal_use_btn = QPushButton("Use")
+        self.cal_use_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.cal_use_btn.clicked.connect(self._use_suggested_event)
+        self.cal_pick_btn = QPushButton("Change")
+        self.cal_pick_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.cal_menu = QMenu(self.cal_pick_btn)
+        self.cal_menu.aboutToShow.connect(self._fill_calendar_menu)
+        self.cal_pick_btn.setMenu(self.cal_menu)
+        cs.addWidget(self.cal_icon, 0, Qt.AlignmentFlag.AlignVCenter)
+        cs.addWidget(self.cal_text, 1)
+        cs.addWidget(self.cal_use_btn)
+        cs.addWidget(self.cal_pick_btn)
+        self.cal_strip.setVisible(False)
+        sl.addWidget(self.cal_strip)
         att_lbl = QLabel("Attendees")
         att_lbl.setObjectName("H3")
         sl.addWidget(att_lbl)
@@ -376,6 +415,145 @@ class RecordPage(QWidget):
             self.overlay.close_overlay()
             self.overlay = None
 
+    # ---------- calendar ----------
+    def calendar_used(self) -> set:
+        """Keys of calendar events already recorded this session."""
+        return set(self._cal_used)
+
+    def _calendar(self):
+        cal = getattr(self.shell, "calendar", None)
+        return cal if cal is not None and cal.has_feeds() else None
+
+    def _attendees_untouched(self) -> bool:
+        """Nothing typed by the user: blank, or exactly what the calendar filled in."""
+        text = self.attendees.text().strip()
+        return not text or (bool(self._cal_fill) and text == self._cal_fill)
+
+    def _on_calendar_updated(self) -> None:
+        if self.isVisible() or self._cal_event is not None:
+            self._refresh_calendar()
+
+    def _refresh_calendar(self) -> None:
+        """Offer (or fill in) the calendar event that's on now. Runs when the
+        page is shown, when calendars reload and when a recording starts or
+        ends. While recording it only shows which event is being recorded."""
+        import datetime as _dt
+        if self.is_recording() or self._saving:
+            self._render_calendar_strip(None)
+            return
+        cal = self._calendar()
+        if cal is None:
+            if self._cal_event is not None:
+                self._clear_calendar_event()
+            self._render_calendar_strip(None)
+            return
+        now = _dt.datetime.now(_dt.timezone.utc)
+        if self._cal_event is not None and self._cal_event.end <= now:
+            self._clear_calendar_event()  # that meeting is over
+        suggestion = cal.current_event(now, exclude=self._cal_used | self._cal_dismissed)
+        if suggestion is not None and self._attendees_untouched() and (
+                self._cal_event is None
+                or (self._cal_auto and suggestion.key != self._cal_event.key)):
+            self._apply_calendar_event(suggestion, auto=True)
+        self._render_calendar_strip(suggestion)
+
+    def _apply_calendar_event(self, event, *, auto: bool) -> None:
+        names = [n for n in (event.attendees or []) if n]
+        if self._attendees_untouched():
+            text = ", ".join(names)
+            self.attendees.setText(text)
+            self._cal_fill = text
+        else:  # the user typed names: keep them and add the calendar's
+            have = {a.lower() for a in _parse_attendees(self.attendees.text())}
+            extra = [n for n in names if n.lower() not in have]
+            if extra:
+                self.attendees.setText(", ".join(_parse_attendees(self.attendees.text()) + extra))
+            self._cal_fill = ""
+        self._cal_event = event
+        self._cal_auto = auto
+        self._cal_dismissed.discard(event.key)
+
+    def _clear_calendar_event(self, *, dismiss: bool = False) -> None:
+        if self._cal_event is not None and dismiss:
+            self._cal_dismissed.add(self._cal_event.key)
+        if self._cal_fill and self.attendees.text().strip() == self._cal_fill:
+            self.attendees.clear()
+        self._cal_event = None
+        self._cal_fill = ""
+        self._cal_auto = False
+
+    def _use_suggested_event(self) -> None:
+        cal = self._calendar()
+        if cal is None or self.is_recording():
+            return
+        ev = cal.current_event(exclude=self._cal_used)
+        if ev is not None:
+            self._apply_calendar_event(ev, auto=False)
+        self._render_calendar_strip(ev)
+
+    def _pick_calendar_event(self, event) -> None:
+        if self.is_recording():
+            return
+        if event is None:
+            self._clear_calendar_event(dismiss=True)
+        else:
+            if self._cal_event is not None and self._cal_fill \
+                    and self.attendees.text().strip() == self._cal_fill:
+                self.attendees.clear()  # swap one event's people for another's
+                self._cal_fill = ""
+            self._apply_calendar_event(event, auto=False)
+        self._render_calendar_strip(None)
+
+    def _fill_calendar_menu(self) -> None:
+        self.cal_menu.clear()
+        cal = self._calendar()
+        events = cal.today() if cal is not None else []
+        for ev in events:
+            label = f"{ev.time_range()}   {ev.title}"
+            if self._cal_event is not None and ev.key == self._cal_event.key:
+                label += "   (selected)"
+            self.cal_menu.addAction(label, lambda e=ev: self._pick_calendar_event(e))
+        if not events:
+            a = self.cal_menu.addAction("Nothing else on your calendar today")
+            a.setEnabled(False)
+        if self._cal_event is not None:
+            self.cal_menu.addSeparator()
+            self.cal_menu.addAction("Not from my calendar", lambda: self._pick_calendar_event(None))
+
+    def _render_calendar_strip(self, suggestion) -> None:
+        cal = getattr(self.shell, "calendar", None)
+        ev = self._cal_event
+        if self.is_recording() or self._saving:
+            # show what's being recorded; nothing to change mid-meeting
+            self.cal_use_btn.setVisible(False)
+            self.cal_pick_btn.setVisible(False)
+            if ev is not None:
+                self.cal_text.setText(f"Recording {ev.title}  ·  {ev.time_range()}")
+            self.cal_strip.setVisible(ev is not None)
+            return
+        if self._calendar() is None:
+            self.cal_strip.setVisible(False)
+            return
+        self.cal_pick_btn.setVisible(True)
+        self.cal_pick_btn.setText("Change")
+        if ev is not None:
+            who = f"  ·  {len(ev.attendees)} people" if len(ev.attendees) > 1 else ""
+            self.cal_text.setText(f"From your calendar: {ev.title}  ·  {ev.time_range()}{who}")
+            self.cal_use_btn.setVisible(False)
+            self.cal_strip.setVisible(True)
+            return
+        if suggestion is not None:
+            self.cal_text.setText(f"On now: {suggestion.title}  ·  {suggestion.time_range()}")
+            self.cal_use_btn.setVisible(True)
+            self.cal_strip.setVisible(True)
+            return
+        today = cal.today() if cal is not None else []
+        self.cal_use_btn.setVisible(False)
+        if today:
+            self.cal_text.setText("Not linked to a calendar event.")
+            self.cal_pick_btn.setText("Pick a meeting")
+        self.cal_strip.setVisible(bool(today))
+
     # ---------- pre-meeting brief (meeting-series memory) ----------
     def _related_past_meetings(self, limit: int = 3) -> list:
         """Latest completed meetings sharing an attendee or the selected template;
@@ -516,6 +694,10 @@ class RecordPage(QWidget):
 
     def apply_theme(self) -> None:
         self.date_icon.setPixmap(icons.pixmap("calendar", self.theme.color("text_muted"), 18))
+        self.cal_icon.setPixmap(icons.pixmap("calendar", self.theme.color("primary"), 16))
+        self.cal_strip.setStyleSheet(
+            f"#CalStrip{{background:{self.theme.color('primary_soft')}; border-radius:10px;}}"
+            f"#CalText{{background:transparent; color:{self.theme.color('text')};}}")
         is_rec = bool(self.recorder and self.recorder.running)
         name = "stop" if is_rec else "record"
         self.record_btn.setIcon(self.theme.icon(name, "on_danger", 18))
@@ -552,6 +734,7 @@ class RecordPage(QWidget):
             folder = self.folder_combo.currentData()
             self._populate_folder_combo(
                 select_folder_id=folder if isinstance(folder, int) else None)
+        self._refresh_calendar()
 
     def _populate_folder_combo(self, *, select_folder_id=None) -> None:
         self.folder_combo.blockSignals(True)
@@ -684,9 +867,13 @@ class RecordPage(QWidget):
             return
         if self.capture_screen.isChecked() and not screen_capture_authorized(request=True):
             self._disable_screen_capture_for_permission()
+        event = self._cal_event
+        cal_title = event.title if (event is not None and self.cfg.calendar_use_title) else None
         meeting = self.repo.create(
             date_text=self._human_date, date_iso=self._iso_date, attendees=attendees, agenda=agenda,
-            template=template, folder_id=folder_id,
+            template=template, folder_id=folder_id, title=cal_title,
+            calendar_event=(dict(event.to_json(), keep_title=bool(cal_title))
+                            if event is not None else None),
         )
         self.meeting_id = meeting.id
         self.repo.update(self.meeting_id, status="Recording", headphones_mode=self.headphones.isChecked())
@@ -713,8 +900,11 @@ class RecordPage(QWidget):
             self.recorder = None
             self.shell.notify_data_changed()
             return
+        if event is not None:
+            self._cal_used.add(event.key)  # don't offer it again for the next recording
         self.record_btn.setText("Stop recording")
         self.apply_theme()
+        self._refresh_calendar()
         self.mic_combo.setEnabled(False)
         self.them_combo.setEnabled(False)
         self.headphones.setEnabled(False)
@@ -880,6 +1070,9 @@ class RecordPage(QWidget):
         self._saving = True
         self.attendees.clear()
         self.agenda.clear()
+        self._cal_event = None
+        self._cal_fill = ""
+        self._cal_auto = False
         self._bookmarks = []
         self.bookmark_count.setText("")
         repo = self.repo
@@ -928,6 +1121,7 @@ class RecordPage(QWidget):
         self._hide_overlay()
         self.live.setVisible(False)
         self.apply_theme()
+        self._refresh_calendar()
 
     def _on_saved(self, result) -> None:
         """The stopped meeting's audio is safely on disk: the page is ready for
@@ -988,7 +1182,7 @@ class RecordPage(QWidget):
         nobody. (A dialog open over another meeting, "Delete this meeting?",
         must not have the page swapped out from under it.)"""
         from PySide6.QtWidgets import QApplication
-        return (not self.is_recording() and not self.attendees.text().strip()
+        return (not self.is_recording() and self._attendees_untouched()
                 and not self.agenda.toPlainText().strip()
                 and QApplication.activeModalWidget() is None)
 

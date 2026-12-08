@@ -54,6 +54,10 @@ class Meeting:
     notion_synced_at: Optional[str] = None
     folder_id: Optional[int] = None
     share_url: Optional[str] = None   # public Earshot Plus share link, if published
+    slack_posted_at: Optional[str] = None   # last time it was posted to Slack
+    # the calendar event the recording was started for: {uid, title, start, end,
+    # calendar, keep_title}; None for meetings not started from the calendar
+    calendar_event: Optional[dict] = None
     created_at: Optional[str] = None
     updated_at: Optional[str] = None
 
@@ -80,6 +84,12 @@ class Meeting:
             bookmarks = json.loads(d.get("bookmarks") or "[]")
         except (json.JSONDecodeError, TypeError):
             bookmarks = []
+        try:
+            calendar_event = json.loads(d.get("calendar_event") or "null")
+        except (json.JSONDecodeError, TypeError):
+            calendar_event = None
+        if not isinstance(calendar_event, dict):
+            calendar_event = None
         return cls(
             id=d["id"],
             title=d.get("title"),
@@ -100,6 +110,8 @@ class Meeting:
             notion_synced_at=d.get("notion_synced_at"),
             folder_id=d.get("folder_id"),
             share_url=d.get("share_url"),
+            slack_posted_at=d.get("slack_posted_at"),
+            calendar_event=calendar_event,
             created_at=d.get("created_at"),
             updated_at=d.get("updated_at"),
         )
@@ -112,6 +124,7 @@ class MeetingRepository:
         "title", "date_text", "date_iso", "attendees", "agenda", "template", "bookmarks",
         "transcript", "notes_json", "audio_dir", "headphones_mode", "duration_secs",
         "status", "error", "notion_page_id", "notion_synced_at", "folder_id", "share_url",
+        "slack_posted_at", "calendar_event",
     })
 
     # Fields whose change alters what Cloud sync would send (see
@@ -158,12 +171,14 @@ class MeetingRepository:
 
     # --- writes ---
     def create(self, *, date_text: str, date_iso: str, attendees: list[str], agenda: str = "",
-               template: str = "", folder_id: Optional[int] = None) -> Meeting:
+               template: str = "", folder_id: Optional[int] = None,
+               title: Optional[str] = None, calendar_event: Optional[dict] = None) -> Meeting:
         with self._lock:
             cur = self.conn.execute(
-                "INSERT INTO meetings (date_text, date_iso, attendees, agenda, template, folder_id, status) "
-                "VALUES (?, ?, ?, ?, ?, ?, 'New')",
-                (date_text, date_iso, json.dumps(attendees), agenda, template, folder_id),
+                "INSERT INTO meetings (date_text, date_iso, attendees, agenda, template, folder_id, "
+                "title, calendar_event, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'New')",
+                (date_text, date_iso, json.dumps(attendees), agenda, template, folder_id,
+                 title, json.dumps(calendar_event) if calendar_event else None),
             )
             self.conn.commit()
             mid = cur.lastrowid
@@ -184,6 +199,8 @@ class MeetingRepository:
             fields["bookmarks"] = json.dumps(list(fields["bookmarks"]))
         if "headphones_mode" in fields:
             fields["headphones_mode"] = 1 if fields["headphones_mode"] else 0
+        if "calendar_event" in fields and isinstance(fields["calendar_event"], dict):
+            fields["calendar_event"] = json.dumps(fields["calendar_event"])
         reindex = bool({"title", "transcript", "notes_json", "attendees", "agenda"} & set(fields))
         cols = ", ".join(f"{k} = ?" for k in fields)
         vals = list(fields.values())

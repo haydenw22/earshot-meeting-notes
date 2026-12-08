@@ -167,12 +167,12 @@ class DetailPage(QWidget):
         self.copy_btn = self._action("Copy", None)
         self.copy_btn.setProperty("variant", "primary")
         self.share_btn = self._action("Share…", self._share)
-        self.todoist_btn = self._action("To Todoist", self._send_todoist)
+        self.send_btn = self._action("Send to", None)
         self.more_btn = self._action("More", None)
         self.delete_btn = self._action("Delete", self._delete)
         btns.addWidget(self.copy_btn)
         btns.addWidget(self.share_btn)
-        btns.addWidget(self.todoist_btn)
+        btns.addWidget(self.send_btn)
         btns.addStretch(1)
         btns.addWidget(self.more_btn)
         btns.addWidget(self.delete_btn)
@@ -184,6 +184,15 @@ class DetailPage(QWidget):
         self.act_folder = self.more_menu.addAction("Open audio folder", self._open_folder)
         self.move_menu = self.more_menu.addMenu("Move to project")
         self.more_btn.setMenu(self.more_menu)
+
+        # Send to: Todoist (action items), Slack (the notes, to a channel) and
+        # Notion (a page in the user's database)
+        self.send_menu = QMenu(self.send_btn)
+        self.act_todoist = self.send_menu.addAction("Action items to Todoist", self._send_todoist)
+        self.act_slack = self.send_menu.addAction("Post to Slack", self._send_slack)
+        self.act_notion = self.send_menu.addAction("Add to Notion", self._send_notion)
+        self.act_open_notion = self.send_menu.addAction("Open in Notion", self._open_notion)
+        self.send_btn.setMenu(self.send_menu)
 
         self.copy_menu = QMenu(self.copy_btn)
         self.act_copy_all = self.copy_menu.addAction("Copy all", self._copy_all)
@@ -242,11 +251,18 @@ class DetailPage(QWidget):
         self.share_btn.setEnabled(bool(m.notes or m.transcript))
         has_open = any(isinstance(a, dict) and not a.get("done") and a.get("confirmed", True)
                        for a in (m.notes or {}).get("action_items") or [])
-        self.todoist_btn.setEnabled(has_open)
-        self.todoist_btn.setToolTip(
-            "Create a Todoist task for each accepted open action item"
-            if has_open else "No accepted open action items to send (keep ✓ suggestions first)"
-        )
+        self.act_todoist.setEnabled(has_open)
+        self.act_todoist.setText("Action items to Todoist" if has_open
+                                 else "Action items to Todoist (keep ✓ suggestions first)")
+        has_notes = bool(m.notes)
+        self.act_slack.setEnabled(has_notes)
+        self.act_slack.setText("Post to Slack again" if m.slack_posted_at else "Post to Slack")
+        self.act_notion.setEnabled(has_notes)
+        self.act_notion.setText("Update in Notion" if m.notion_page_id else "Add to Notion")
+        self.act_open_notion.setVisible(bool(m.notion_page_id))
+        self.send_btn.setEnabled(has_notes)
+        self.send_btn.setToolTip("Send this meeting to Todoist, Slack or Notion"
+                                 if has_notes else "Available once the meeting has notes")
         # Not while this meeting is still being processed (recordings now
         # transcribe in the background) or this page's own job is running: two
         # pipelines on one meeting overwrite each other's audio files mid-upload.
@@ -896,7 +912,7 @@ class DetailPage(QWidget):
         self.delete_btn.setIcon(self.theme.icon("trash", "danger", 16))
         self.run_action_btn.setIcon(self.theme.icon("sparkles", "text_muted", 15))
         self.share_btn.setIcon(self.theme.icon("upload", "text_muted", 16))
-        self.todoist_btn.setIcon(self.theme.icon("check-square", "text_muted", 16))
+        self.send_btn.setIcon(self.theme.icon("zap", "text_muted", 16))
         self.act_resummarise.setIcon(self.theme.icon("sparkles", "text_muted", 16))
         self.act_reprocess.setIcon(self.theme.icon("refresh", "text_muted", 16))
         self.act_folder.setIcon(self.theme.icon("folder", "text_muted", 16))
@@ -944,13 +960,15 @@ class DetailPage(QWidget):
                 attendees=m.attendees, agenda=m.agenda, human_date=m.date_text,
                 extra_instructions=cfg.notes_instructions(m.template),
             )
-            repo.update(mid, title=notes.title, notes_json=notes.model_dump_json(),
+            from ..pipeline.processing import fire_integrations, fire_webhook, summary_title
+            repo.update(mid, title=summary_title(m, notes.title), notes_json=notes.model_dump_json(),
                         attendees=notes.attendees or m.attendees, status="Done", error=None)
             if cfg.webhook_when == "summary":
                 # a failed first summary doesn't fire the webhook; the successful
                 # retry is the moment "after the AI summary is done" actually happens
-                from ..pipeline.processing import fire_webhook
                 fire_webhook(repo, mid, cfg, progress)
+            # posts/adds only a meeting that hasn't been yet (a first summary that failed)
+            fire_integrations(repo, mid, cfg, progress)
             return mid
 
         self._run(job, "Re-summarising")
@@ -1001,7 +1019,7 @@ class DetailPage(QWidget):
                 "(Todoist → Settings → Integrations → Developer → API token.)")
             return
         repo, cfg, mid = self.repo, self.cfg, self.meeting_id
-        self.todoist_btn.setEnabled(False)
+        self.act_todoist.setEnabled(False)
         self.status_label.setText("Sending open action items to Todoist…")
 
         def job(_p):
@@ -1033,16 +1051,131 @@ class DetailPage(QWidget):
             if skipped:
                 msg += f" {skipped} already sent earlier."
             self.status_label.setText(msg)
-            self.todoist_btn.setEnabled(True)
+            self.act_todoist.setEnabled(True)
 
         def failed(msg):
             self.status_label.setText(f"Todoist: {msg}")
-            self.todoist_btn.setEnabled(True)
+            self.act_todoist.setEnabled(True)
 
         self._todoist_worker = FuncWorker(job)
         self._todoist_worker.done.connect(done)
         self._todoist_worker.failed.connect(failed)
         self._todoist_worker.start()
+
+    def _not_connected(self, name: str, how: str) -> None:
+        box = QMessageBox(QMessageBox.Icon.Information, f"{name} isn't connected", how,
+                          parent=self)
+        open_btn = box.addButton("Open Integrations", QMessageBox.ButtonRole.AcceptRole)
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.exec()
+        if box.clickedButton() is open_btn and hasattr(self.shell, "show_integrations"):
+            self.shell.show_integrations()
+
+    def _send_slack(self, *, confirm_again: bool = True) -> None:
+        """Post this meeting's notes to the connected Slack channel."""
+        if self.meeting_id is None:
+            return
+        if not (self.cfg.slack_webhook_url or "").strip():
+            self._not_connected(
+                "Slack", "Add a Slack webhook link in Settings, Integrations, and meeting "
+                "notes can be posted to that channel.")
+            return
+        repo, cfg, mid = self.repo, self.cfg, self.meeting_id
+        m = repo.get(mid)
+        if confirm_again and m.slack_posted_at:
+            again = QMessageBox.question(
+                self, "Post to Slack again?",
+                "This meeting has already been posted to Slack. Post it to the channel again?")
+            if again != QMessageBox.StandardButton.Yes:
+                return
+        self.act_slack.setEnabled(False)
+        self.status_label.setText("Posting to Slack…")
+
+        def job(_p):
+            from ..integrations import slack
+            from ..pipeline.processing import _now_iso, folder_name
+            meeting = repo.get(mid)
+            slack.post_meeting(cfg.slack_webhook_url, meeting, project=folder_name(repo, meeting))
+            repo.update(mid, slack_posted_at=_now_iso())
+            return mid
+
+        def done(_r):
+            self.status_label.setText("Posted to Slack.")
+            if self.meeting_id == mid:
+                self.refresh()
+
+        def failed(msg):
+            self.status_label.setText(f"Slack: {msg}")
+            if self.meeting_id == mid:
+                self.refresh()
+
+        self._slack_worker = FuncWorker(job)
+        self._slack_worker.done.connect(done)
+        self._slack_worker.failed.connect(failed)
+        self._slack_worker.start()
+
+    def _send_notion(self, *, confirm_replace: bool = True) -> None:
+        """Add this meeting to the connected Notion database, or rewrite its
+        page there with the latest notes."""
+        if self.meeting_id is None:
+            return
+        if not ((self.cfg.notion_token or "").strip() and (self.cfg.notion_database_id or "").strip()):
+            self._not_connected(
+                "Notion", "Add your Notion integration secret and the link to your meetings "
+                "database in Settings, Integrations.")
+            return
+        repo, cfg, mid = self.repo, self.cfg, self.meeting_id
+        m = repo.get(mid)
+        if confirm_replace and m.notion_page_id:
+            ok = QMessageBox.question(
+                self, "Update the Notion page?",
+                "Replace the notes on this meeting's Notion page with the latest version? "
+                "Anything added to that page's body in Notion will be replaced. Properties "
+                "you set there, and comments, stay.")
+            if ok != QMessageBox.StandardButton.Yes:
+                return
+        self.act_notion.setEnabled(False)
+        self.status_label.setText("Sending to Notion…")
+
+        def job(_p):
+            from ..integrations import notion
+            from ..pipeline.processing import _now_iso, folder_name
+            meeting = repo.get(mid)
+            try:
+                sent = notion.send_for_meeting(
+                    cfg.notion_token, cfg.notion_database_id, meeting,
+                    include_transcript=cfg.notion_include_transcript,
+                    project=folder_name(repo, meeting))
+            except notion.NotionError as e:
+                if e.page_id:  # the page exists: remember it so a retry rewrites it
+                    repo.update(mid, notion_page_id=e.page_id)
+                raise
+            repo.update(mid, notion_page_id=sent.page_id, notion_synced_at=_now_iso())
+            return sent.created
+
+        def done(created):
+            self.status_label.setText("Added to Notion." if created else "Updated in Notion.")
+            if self.meeting_id == mid:
+                self.refresh()
+
+        def failed(msg):
+            self.status_label.setText(f"Notion: {msg}")
+            if self.meeting_id == mid:
+                self.refresh()
+
+        self._notion_worker = FuncWorker(job)
+        self._notion_worker.done.connect(done)
+        self._notion_worker.failed.connect(failed)
+        self._notion_worker.start()
+
+    def _open_notion(self) -> None:
+        if self.meeting_id is None:
+            return
+        page_id = self.repo.get(self.meeting_id).notion_page_id
+        if page_id:
+            import webbrowser
+            from ..integrations.notion import page_url
+            webbrowser.open(page_url(page_id))
 
     def _share(self) -> None:
         """Share the meeting: a standalone HTML file (always local), or — on

@@ -31,7 +31,7 @@ FREE_FEATURES = [
     "Bring your own transcription: home server, Groq, Mistral, OpenAI or Deepgram",
     "Bring your own AI: Claude, any OpenAI-compatible cloud, or fully local",
     "Projects, action items, prep briefs and Ask Earshot",
-    "Todoist and webhook integrations",
+    "Calendar, Slack, Notion, Todoist and webhook integrations",
 ]
 
 PLUS_FEATURES = [

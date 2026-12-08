@@ -82,6 +82,19 @@ class Config:
     webhook_url: str = ""                 # POST the meeting here when ready
     webhook_when: str = "summary"         # "transcript" (after transcript) | "summary" (after notes)
     todoist_token: str = ""               # push open action items into Todoist
+    # Slack: an Incoming Webhook URL (one channel). See integrations/slack.py.
+    slack_webhook_url: str = ""
+    slack_auto_post: bool = False         # post each meeting when its notes are ready (off: a channel is shared)
+    # Notion: an internal integration's secret + the database it's connected to
+    # (the pasted link or id). See integrations/notion.py.
+    notion_token: str = ""
+    notion_database_id: str = ""
+    notion_auto_sync: bool = True         # add each meeting when its notes are ready (never overwrites a page)
+    notion_include_transcript: bool = False
+    # Calendar: private iCal links, read-only. [{"url", "name"}]. See
+    # integrations/calendar_feed.py and ui/calendar_service.py.
+    calendar_feeds: list = field(default_factory=list)
+    calendar_use_title: bool = True       # name the meeting after its calendar event
 
     # --- Audio devices (stored by name; re-resolved to index at record time) ---
     mic_device_name: Optional[str] = None
@@ -91,10 +104,6 @@ class Config:
     # --- Screen capture ---
     capture_screen: bool = False          # periodic screenshots while recording
     screen_monitor: int = 1               # 1 = primary monitor
-
-    # --- Output (Notion deferred; kept for forward-compatibility) ---
-    notion_token: str = ""
-    notion_database_id: str = ""
 
     # --- Appearance ---
     theme_mode: str = "light"             # "light" | "dark"
@@ -167,7 +176,8 @@ class Config:
         unknown = {k: v for k, v in data.items() if k not in known and k != "extra"}
         # container fields must have the right container type or defaults win
         for key, want in (("templates", list), ("ai_actions", list), ("extra", dict),
-                          ("cloud_sync_skipped", dict), ("cloud_sync_team", dict)):
+                          ("cloud_sync_skipped", dict), ("cloud_sync_team", dict),
+                          ("calendar_feeds", list)):
             if key in clean and not isinstance(clean[key], want):
                 del clean[key]
         cfg = cls(**clean)
@@ -230,6 +240,15 @@ class Config:
         import os
 
         return (self.deepgram_api_key or os.environ.get("DEEPGRAM_API_KEY", "")).strip()
+
+    def calendar_urls(self) -> list[str]:
+        """The saved calendar links, ignoring malformed entries."""
+        out = []
+        for f in self.calendar_feeds or []:
+            url = (f.get("url") if isinstance(f, dict) else f) or ""
+            if isinstance(url, str) and url.strip():
+                out.append(url.strip())
+        return out
 
     def effective_ai_actions(self) -> list:
         return self.ai_actions if self.ai_actions else list(DEFAULT_AI_ACTIONS)

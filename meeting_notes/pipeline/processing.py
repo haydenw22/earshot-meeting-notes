@@ -206,9 +206,20 @@ def reprocess(repo: MeetingRepository, meeting_id: int, cfg: Config, *,
     process_recording(repo, meeting_id, cfg, progress=progress, summarize=summarize)
 
 
+def summary_title(m, ai_title: str) -> str:
+    """The title a meeting keeps once notes are written: its calendar event's
+    name when it was started from the calendar with "use the event's name" on,
+    otherwise the AI's title."""
+    cal = m.calendar_event if isinstance(getattr(m, "calendar_event", None), dict) else {}
+    if cal.get("keep_title") and (m.title or "").strip():
+        return m.title
+    return ai_title
+
+
 def _summarise(repo, meeting_id, cfg, m, transcript: str, summarize: bool, progress) -> None:
     """Shared summary step for recordings and imports."""
     from ..notes import service as notes_service
+    made_notes = False
     if summarize and notes_service.ready(cfg) and transcript.strip():
         repo.update(meeting_id, status="Summarizing")
         progress("Writing notes")
@@ -234,12 +245,13 @@ def _summarise(repo, meeting_id, cfg, m, transcript: str, summarize: bool, progr
             return
         repo.update(
             meeting_id,
-            title=notes.title,
+            title=summary_title(m, notes.title),
             notes_json=notes.model_dump_json(),
             attendees=notes.attendees or m.attendees,
             status="Done",
             error=None,
         )
+        made_notes = True
         progress("Done")
     else:
         repo.update(meeting_id, title=(m.title or f"Meeting — {m.date_text}"), status="Transcribed")
@@ -247,6 +259,62 @@ def _summarise(repo, meeting_id, cfg, m, transcript: str, summarize: bool, progr
                  else f"Transcribed (notes skipped — {notes_service.missing_hint(cfg)})")
     if cfg.webhook_when == "summary":
         fire_webhook(repo, meeting_id, cfg, progress)
+    if made_notes:
+        fire_integrations(repo, meeting_id, cfg, progress)
+
+
+def folder_name(repo, m) -> str:
+    """The name of the project (folder) a meeting is filed in, or ""."""
+    if getattr(m, "folder_id", None) is None:
+        return ""
+    try:
+        f = next((f for f in repo.list_folders() if f.id == m.folder_id), None)
+    except Exception:
+        return ""
+    return f.name if f is not None else ""
+
+
+def _now_iso() -> str:
+    import datetime as _dt
+    return _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds")
+
+
+def fire_integrations(repo, meeting_id, cfg, progress) -> None:
+    """Post a meeting whose notes just finished to Slack and add it to Notion,
+    for whichever of those the user switched on. Each happens at most once per
+    meeting on its own: a Re-summarise doesn't post to the channel again, and
+    never overwrites a Notion page (Update in Notion does that, on request).
+    Like the webhook, a failure is reported and never fails the pipeline."""
+    try:
+        m = repo.get(meeting_id)
+    except KeyError:
+        return
+    if not m.notes:
+        return
+    project = folder_name(repo, m)
+    if cfg.slack_auto_post and (cfg.slack_webhook_url or "").strip() and not m.slack_posted_at:
+        try:
+            from ..integrations import slack
+            slack.post_meeting(cfg.slack_webhook_url, m, project=project)
+            repo.update(meeting_id, slack_posted_at=_now_iso())
+            progress("Posted to Slack")
+        except Exception as e:
+            progress(f"Slack: {e}")
+    if (cfg.notion_auto_sync and (cfg.notion_token or "").strip()
+            and (cfg.notion_database_id or "").strip() and not m.notion_page_id):
+        from ..integrations import notion
+        try:
+            sent = notion.send_for_meeting(cfg.notion_token, cfg.notion_database_id, m,
+                                           include_transcript=cfg.notion_include_transcript,
+                                           project=project)
+            repo.update(meeting_id, notion_page_id=sent.page_id, notion_synced_at=_now_iso())
+            progress("Added to Notion")
+        except notion.NotionError as e:
+            if e.page_id:  # the page exists: remember it so a retry rewrites it
+                repo.update(meeting_id, notion_page_id=e.page_id)
+            progress(f"Notion: {e}")
+        except Exception as e:
+            progress(f"Notion: {e}")
 
 
 def fire_webhook(repo, meeting_id, cfg, progress) -> None:

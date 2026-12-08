@@ -24,7 +24,7 @@ CREATE TABLE IF NOT EXISTS meetings (
     duration_secs    REAL,
     status           TEXT DEFAULT 'New',   -- New|Recording|Recorded|Transcribing|Summarizing|Done|Error
     error            TEXT,
-    notion_page_id   TEXT,                 -- NULL until Notion sync (future)
+    notion_page_id   TEXT,                 -- the meeting's page in Notion, once sent
     notion_synced_at TEXT,
     created_at       TEXT DEFAULT (datetime('now')),
     updated_at       TEXT DEFAULT (datetime('now'))
@@ -71,6 +71,10 @@ _MIGRATIONS = {
     "bookmarks": "ALTER TABLE meetings ADD COLUMN bookmarks TEXT",
     "folder_id": "ALTER TABLE meetings ADD COLUMN folder_id INTEGER",
     "share_url": "ALTER TABLE meetings ADD COLUMN share_url TEXT",
+    # when this meeting was last posted to Slack (so an automatic post happens once)
+    "slack_posted_at": "ALTER TABLE meetings ADD COLUMN slack_posted_at TEXT",
+    # the calendar event a recording was started for: JSON {uid, title, start, end, keep_title}
+    "calendar_event": "ALTER TABLE meetings ADD COLUMN calendar_event TEXT",
 }
 
 # Same idea for the folders table.

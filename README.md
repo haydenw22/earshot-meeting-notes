@@ -62,7 +62,7 @@ de-identified data by default. Earshot does neither:
 |---|---|
 | <img src="docs/screenshots/detail_light.png" alt="Meeting notes with action-item suggestions and due dates"> | **Notes that end with action.** A tight summary, the decisions, and action-item *suggestions* you approve, edit or dismiss — with due dates filled only when the meeting actually named one. Open items from every meeting roll up into one to-do list. |
 | <img src="docs/screenshots/project_light.png" alt="A project page — its meetings in one clean list"> | **Organised the way you work.** Colour-coded projects in a clean sidebar (with an Uncategorized inbox for everything else), one-click filing from any meeting, full-text search, pre-meeting briefs built from your past meetings, and a light/dark theme that follows your taste. |
-| <img src="docs/screenshots/integrations_light.png" alt="Integrations — Todoist and webhooks"> | **Plays well with your tools.** One-click action items → Todoist (due dates included), a webhook that POSTs finished meetings anywhere Zapier/Make can reach, and clean rich-text copy that pastes perfectly into Notion or email. |
+| <img src="docs/screenshots/integrations_light.png" alt="Integrations — Todoist and webhooks"> | **Plays well with your tools.** Your calendar names each recording and fills in the attendees. Notes post to a Slack channel, become pages in a Notion database, and action items go to Todoist (due dates included). A webhook POSTs finished meetings anywhere Zapier/Make can reach. |
 
 And the rest: **Ask Earshot** natural-language Q&A across every meeting with
 citations verified verbatim against the transcripts · call detection that
@@ -220,7 +220,7 @@ meeting_notes/
   transcription/ whisper_client, openai_client, deepgram_client, earshot_client, service, merge, chunker
   notes/         schema, anthropic_client, openai_llm, earshot_llm, actions, render, share
   qa/            ask (two-pass Q&A with verified citations)
-  integrations/  todoist, webhook, cloud_sync
+  integrations/  calendar_feed, slack, notion, todoist, webhook, cloud_sync
   storage/       db, repository (SQLite + FTS5)
   pipeline/      processing
   ui/            shell + pages, onboarding, overlay, theme, workers

@@ -1,4 +1,4 @@
 """Meeting Notes — a local meeting recorder, transcriber and note-taker for
 Windows and macOS."""
 
-__version__ = "0.38.2"
+__version__ = "0.39.0"

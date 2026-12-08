@@ -19,6 +19,34 @@ class Release:
 
 RELEASES: tuple[Release, ...] = (
     Release(
+        "0.39.0", "2026-12-08", "Calendar, Slack and Notion integrations",
+        (
+            ("New", (
+                "Calendar: connect your calendar's private iCal link under Settings, "
+                "Integrations (Google Calendar, Outlook and iCloud all have one). When you "
+                "start recording, Earshot names the meeting after the event that's on and "
+                "fills in who's attending. The Record page shows which event it picked, and "
+                "Change picks another from today's calendar, or none. The \"Record it with "
+                "Earshot?\" prompt names the meeting too. Earshot only reads your calendar "
+                "and never changes it.",
+                "Slack: paste a Slack webhook link and post a meeting's notes to that "
+                "channel: the summary, action items with owners and due dates, and each "
+                "topic. Post from Send to on a meeting's page, or switch on automatic posting "
+                "when notes are ready. A meeting is only ever posted automatically once.",
+                "Notion: connect a Notion integration and your meetings database, and each "
+                "meeting becomes a page in it, with action items as to-do checkboxes and the "
+                "date and attendees filled in when the database has Date and Attendees "
+                "properties. Meetings are added when their notes are ready (you can switch "
+                "that off), the transcript can go in too, and Update in Notion rewrites a "
+                "meeting's page with the latest notes.",
+            )),
+            ("Changed", (
+                "On a meeting's page, \"To Todoist\" is now in a Send to menu, next to Slack "
+                "and Notion.",
+            )),
+        ),
+    ),
+    Release(
         "0.38.2", "2026-12-08", "Public links from two computers no longer replace each other",
         (
             ("Fixed", (
