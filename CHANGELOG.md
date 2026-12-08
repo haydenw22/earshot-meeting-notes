@@ -4,6 +4,12 @@ All notable changes to Earshot are documented here.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/), and the project aims to follow [Semantic Versioning](https://semver.org/).
 
+## [0.38.2] — 2026-12-08 · Public links from two computers no longer replace each other
+
+### Fixed
+
+- Earshot Plus: if you use one account on two computers (a PC and a Mac, say, or one that was set up again from scratch), creating a public link on one could replace the page behind a link you had already sent from the other, so the people holding the old link saw a different meeting. Each computer's meetings now get their own pages. Links you have already sent keep working, and Stop sharing or deleting a meeting only takes down that meeting's own page.
+
 ## [0.38.1] — 2026-12-08 · Todoist works again, newer AI models, and a long list of fixes
 
 ### Fixed

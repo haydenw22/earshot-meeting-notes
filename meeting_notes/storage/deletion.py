@@ -60,7 +60,8 @@ def _take_down_public_page(m, cfg) -> str:
         return "You're not signed in to Earshot Plus on this computer."
     from ..notes import share_link
     try:
-        share_link.unpublish(int(m.id), base_url=cfg.cloud_api_base, token=token, timeout=12.0)
+        share_link.unpublish(int(m.id), base_url=cfg.cloud_api_base, token=token, timeout=12.0,
+                             library_id=share_link.library_id(cfg), share_url=m.share_url or "")
     except Exception as e:  # CloudError carries friendly copy; anything else, its text
         return str(e) or e.__class__.__name__
     return ""

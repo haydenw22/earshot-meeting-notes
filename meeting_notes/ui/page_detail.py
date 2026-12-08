@@ -1107,15 +1107,17 @@ class DetailPage(QWidget):
             if box.clickedButton() is not go:
                 return
 
+        from ..notes import share_link
         base, token = self.cfg.cloud_api_base, self.cfg.cloud_token
+        library_id = share_link.library_id(self.cfg)  # here, not in the worker: it may save cfg
         meeting_id = m.id  # not self.meeting_id: the page can move on behind a dialog
         self.share_btn.setEnabled(False)
         self.status_label.setText("Publishing public link…")
 
         def job(_progress):
-            from ..notes import share_link
             return share_link.publish(m, base_url=base, token=token,
-                                      include_transcript=include_transcript)
+                                      include_transcript=include_transcript,
+                                      library_id=library_id)
 
         def done(url: str) -> None:
             self.share_btn.setEnabled(True)
@@ -1147,14 +1149,17 @@ class DetailPage(QWidget):
 
     def _share_unpublish(self, m) -> None:
         """Take the public page down (off the GUI thread) and forget the URL."""
+        from ..notes import share_link
         base, token = self.cfg.cloud_api_base, self.cfg.cloud_token
+        library_id = share_link.library_id(self.cfg)  # here, not in the worker: it may save cfg
+        share_url = m.share_url or ""
         meeting_id = m.id  # not self.meeting_id: the page can move on behind a dialog
         self.share_btn.setEnabled(False)
         self.status_label.setText("Removing the public page…")
 
         def job(_progress):
-            from ..notes import share_link
-            share_link.unpublish(int(m.id or 0), base_url=base, token=token)
+            share_link.unpublish(int(m.id or 0), base_url=base, token=token,
+                                 library_id=library_id, share_url=share_url)
             return None
 
         def done(_res) -> None:
