@@ -7,9 +7,9 @@ merge and the rest of the pipeline can't tell which backend was used.
 
 Errors from the proxy are JSON `{"error": {"code": "<slug>", "message": "..."}}`
 with a proper HTTP status; the slugs are mapped to friendly `CloudError`
-messages here. Connection errors (the servers aren't deployed yet) get the
-"not live yet" message so nothing crashes or hangs when the base URL is
-unreachable.
+messages here. Connection errors (offline, DNS, a blocked network) get the
+shared "couldn't reach Earshot Plus" message so nothing crashes or hangs when
+the base URL is unreachable.
 """
 from __future__ import annotations
 
@@ -18,10 +18,12 @@ from typing import Optional
 
 import httpx
 
-# Shared "servers aren't live yet" copy — connection-level failures (DNS, refused,
-# timeouts connecting) mean the cloud isn't reachable, which today means it isn't
-# deployed. Keep this string identical wherever a connect error is surfaced.
-SERVERS_NOT_LIVE = "Earshot Plus servers aren't live yet — check back soon."
+# Shared copy for connection-level failures (DNS, refused, timeouts connecting).
+# The service is live, so this means the computer is offline or the network is
+# blocking it. (Before launch this said the servers weren't live yet, which is
+# what a subscriber on a train was still being told months later.) Keep this
+# string identical wherever a connect error is surfaced.
+CLOUD_UNREACHABLE = "Couldn't reach Earshot Plus. Check your internet connection and try again."
 
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024  # /v1/transcribe hard cap (contract: ≤25 MB)
 
@@ -151,9 +153,9 @@ def transcribe(
                 timeout=_timeout(timeout),
             )
     except httpx.ConnectError as e:
-        raise CloudError(SERVERS_NOT_LIVE) from e
+        raise CloudError(CLOUD_UNREACHABLE) from e
     except httpx.ConnectTimeout as e:
-        raise CloudError(SERVERS_NOT_LIVE) from e
+        raise CloudError(CLOUD_UNREACHABLE) from e
     except httpx.HTTPError as e:
         raise CloudError(f"Could not reach Earshot Plus: {e}") from e
 
@@ -194,7 +196,7 @@ def get_me(base_url: str, token: str, *, timeout: float = 12.0) -> dict:
             timeout=httpx.Timeout(timeout, connect=10.0),
         )
     except (httpx.ConnectError, httpx.ConnectTimeout) as e:
-        raise CloudError(SERVERS_NOT_LIVE) from e
+        raise CloudError(CLOUD_UNREACHABLE) from e
     except httpx.HTTPError as e:
         raise CloudError(f"Could not reach Earshot Plus: {e}") from e
     if resp.status_code != 200:
@@ -231,7 +233,7 @@ def request_device_code(base_url: str, *, app_version: str, device_name: str,
             timeout=httpx.Timeout(timeout, connect=10.0),
         )
     except (httpx.ConnectError, httpx.ConnectTimeout) as e:
-        raise CloudError(SERVERS_NOT_LIVE) from e
+        raise CloudError(CLOUD_UNREACHABLE) from e
     except httpx.HTTPError as e:
         raise CloudError(f"Could not reach Earshot Plus: {e}") from e
     if resp.status_code != 200:
@@ -260,7 +262,7 @@ def poll_device(base_url: str, *, poll_token: str, timeout: float = 15.0) -> dic
             timeout=httpx.Timeout(timeout, connect=10.0),
         )
     except (httpx.ConnectError, httpx.ConnectTimeout) as e:
-        raise CloudError(SERVERS_NOT_LIVE) from e
+        raise CloudError(CLOUD_UNREACHABLE) from e
     except httpx.HTTPError as e:
         raise CloudError(f"Could not reach Earshot Plus: {e}") from e
     if resp.status_code == 410:

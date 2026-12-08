@@ -342,7 +342,7 @@ class MeetingRepository:
         with self._lock:
             cur = self.conn.execute(
                 "UPDATE meetings SET status = 'Error', "
-                "error = COALESCE(NULLIF(error, ''), 'Interrupted — Earshot closed before this "
+                "error = COALESCE(NULLIF(error, ''), 'Interrupted: Earshot closed before this "
                 "finished. Open it and Re-transcribe to resume.'), "
                 "updated_at = datetime('now') "
                 "WHERE status IN ('Recording', 'Transcribing', 'Summarizing')"
@@ -427,11 +427,15 @@ class MeetingRepository:
             raise KeyError(f"meeting {meeting_id} not found")
         return Meeting.from_row(row)
 
-    def list(self, limit: int = 500) -> list[Meeting]:
+    def list(self, limit: Optional[int] = None) -> list[Meeting]:
+        """Meetings, newest first. Every one of them unless a limit is given:
+        this used to stop at 500, and since Home, the project pages, the
+        sidebar counts and search all read this list, anything older simply
+        vanished from the app (search found it, then dropped it)."""
         with self._lock:
             rows = self.conn.execute(
                 "SELECT * FROM meetings ORDER BY COALESCE(date_iso, created_at) DESC, id DESC "
                 "LIMIT ?",
-                (limit,),
+                (-1 if limit is None else int(limit),),  # SQLite: a negative LIMIT is no limit
             ).fetchall()
         return [Meeting.from_row(r) for r in rows]

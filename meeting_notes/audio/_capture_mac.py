@@ -484,10 +484,14 @@ class _SystemAudioTap:
         # transient io hiccup it never auto-clears.
         if not self._stopping:
             if not self._started:
-                self._error_msg = (
-                    f"System audio helper exited before capture started (code {rc}). "
-                    "Reinstall Earshot if this continues."
-                )
+                # only when the helper gave no reason of its own: this used to
+                # overwrite its "grant System Audio Recording" message now and
+                # then, depending on which thread got there first
+                if not self._error_msg:
+                    self._error_msg = (
+                        f"System audio helper exited before capture started (code {rc}). "
+                        "Reinstall Earshot if this continues."
+                    )
             elif self.write_error is None:
                 self.write_error = f"OSError: system audio helper exited unexpectedly (code {rc})"
                 self._io_latched = False

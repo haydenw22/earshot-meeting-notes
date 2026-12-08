@@ -124,6 +124,36 @@ def _tool_input(resp, name: str) -> dict | None:
     return None
 
 
+def _as_id(v):
+    """A meeting id from model output as an int, or None. A forced tool call
+    gives ints, but a model replying in plain JSON (the OpenAI-compatible and
+    local path) often writes "12" or 12.0, which would match no meeting."""
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, int):
+        return v
+    if isinstance(v, float) and v.is_integer():
+        return int(v)
+    if isinstance(v, str) and v.strip().isdigit():
+        return int(v.strip())
+    return None
+
+
+def _picked_ids(raw, by_id: dict) -> list:
+    """The model's selection as known meeting ids, in its order."""
+    ids = [_as_id(v) for v in (raw if isinstance(raw, list) else [])]
+    return [i for i in ids if i in by_id]
+
+
+def _answer_text(data: dict) -> str:
+    """The answer as plain text (it goes straight into a label)."""
+    text = data.get("answer")
+    if isinstance(text, list):
+        text = "\n".join(str(t) for t in text)
+    text = text.strip() if isinstance(text, str) else ""
+    return text or "I couldn't find an answer in those meetings."
+
+
 def _catalog(meetings) -> str:
     rows = []
     for m in meetings:
@@ -174,12 +204,14 @@ def _verified_citations(raw_citations, by_id: dict) -> list[dict]:
     timestamp from where the quote actually sits — this is what stops
     hallucinated quotes AND hallucinated timestamps."""
     citations = []
-    for c in raw_citations or []:
-        mid = c.get("meeting_id")
+    for c in raw_citations if isinstance(raw_citations, list) else []:
+        if not isinstance(c, dict):
+            continue  # a bare string or number is not a citation
+        mid = _as_id(c.get("meeting_id"))
         m = by_id.get(mid)
         if not m:
             continue
-        quote = (c.get("quote") or "").strip()
+        quote = str(c.get("quote") or "").strip()
         if not quote:
             continue  # nothing to verify -> nothing to trust
         if not (m.transcript and quote.lower() in m.transcript.lower()):
@@ -229,31 +261,32 @@ def _strip_html(s: str) -> str:
 def _verified_cloud_citations(raw_citations, used: list) -> list[dict]:
     """The cloud /v1/ask contract returns citations as {meeting_title, quote} —
     no meeting_id. Verify each quote genuinely appears in one of the meetings we
-    actually sent (case-insensitive), mapping title→meeting, so timestamps/quotes
-    still can't be hallucinated (same discipline as the anthropic path)."""
-    by_title = {(m.title or "Untitled").lower(): m for m in used}
+    actually sent (case-insensitive), so quotes can't be hallucinated, and
+    derive the timestamp from where the quote sits (same discipline as the
+    anthropic path).
+
+    The QUOTE decides which meeting a citation belongs to; the title only
+    breaks a tie. Titles repeat (every "Weekly sync"), so trusting the title
+    first pinned a real quote to the wrong meeting and then dropped it."""
     citations = []
-    for c in raw_citations or []:
+    for c in raw_citations if isinstance(raw_citations, list) else []:
         if not isinstance(c, dict):
             continue
-        quote = (c.get("quote") or "").strip()
+        quote = str(c.get("quote") or "").strip()
         if not quote:
             continue  # nothing to verify -> nothing to trust
-        title = (c.get("meeting_title") or "").strip()
-        m = by_title.get(title.lower())
-        if m is None:
-            # fall back to matching the quote against any sent meeting's transcript
-            m = next((mm for mm in used if mm.transcript
-                      and quote.lower() in mm.transcript.lower()), None)
-        if m is None:
+        holders = [m for m in used if m.transcript and quote.lower() in m.transcript.lower()]
+        if not holders:
             continue
-        if not (m.transcript and quote.lower() in m.transcript.lower()):
-            continue
+        title = str(c.get("meeting_title") or "").strip().lower()
+        m = next((h for h in holders if (h.title or "Untitled").lower() == title), holders[0])
         citations.append({
             "meeting_id": m.id,
             "title": m.title or "Untitled",
             "date_text": m.date_text,
-            "timestamp": "",
+            # the Ask page shows one chip per (meeting, timestamp): without
+            # this, every citation of a meeting collapsed into one untimed chip
+            "timestamp": _timestamp_for_quote(m.transcript, quote),
             "quote": quote,
         })
     return citations
@@ -270,7 +303,8 @@ def _answer_earshot(question: str, *, done: list, cfg: Config, today: str) -> An
         question, base_url=cfg.cloud_api_base, token=cfg.cloud_token,
         context_blocks=blocks, today=today,
     )
-    text = _strip_html(data.get("answer_html") or "") or "I couldn't find an answer in those meetings."
+    html = data.get("answer_html")
+    text = _strip_html(html if isinstance(html, str) else "") or "I couldn't find an answer in those meetings."
     citations = _verified_cloud_citations(data.get("citations"), used)
     return Answer(text, citations=citations, scope=_scope_line(used, len(done)))
 
@@ -279,6 +313,7 @@ def _answer_earshot(question: str, *, done: list, cfg: Config, today: str) -> An
 def _answer_anthropic(question: str, *, done: list, api_key: str, model: str, today: str) -> Answer:
     if not api_key:
         raise ValueError("No Anthropic API key configured (Settings → AI).")
+    from ..notes.anthropic_client import create_with_tool
 
     client = anthropic.Anthropic(api_key=api_key)
     by_id = {m.id: m for m in done}
@@ -288,31 +323,29 @@ def _answer_anthropic(question: str, *, done: list, api_key: str, model: str, to
         selected_ids = [m.id for m in done]
     else:
         try:
-            sel = client.messages.create(
-                model=SELECT_MODEL, max_tokens=600, system=SELECT_SYSTEM,
-                tools=[SELECT_TOOL], tool_choice={"type": "tool", "name": "select_meetings"},
+            sel = create_with_tool(
+                client, tool=SELECT_TOOL, system=SELECT_SYSTEM, max_tokens=600, model=SELECT_MODEL,
                 messages=[{"role": "user", "content": f"Today is {today}.\n\nMEETINGS:\n{_catalog(done)}\n\nQUESTION: {question}"}],
             )
         except anthropic.APIStatusError as e:
             raise RuntimeError(f"Anthropic API error ({e.status_code}): {e}") from e
-        picked = (_tool_input(sel, "select_meetings") or {}).get("meeting_ids") or []
-        selected_ids = [i for i in picked if i in by_id] or [m.id for m in done[:5]]
+        picked = (_tool_input(sel, "select_meetings") or {}).get("meeting_ids")
+        selected_ids = _picked_ids(picked, by_id) or [m.id for m in done[:5]]
 
     selected = [by_id[i] for i in selected_ids if i in by_id][:MAX_SELECTED]
     blocks, used = _build_context(selected)
 
     # Pass B — answer with citations
     try:
-        ans = client.messages.create(
-            model=model, max_tokens=4000, system=ANSWER_SYSTEM,
-            tools=[ANSWER_TOOL], tool_choice={"type": "tool", "name": "answer_question"},
+        ans = create_with_tool(
+            client, tool=ANSWER_TOOL, system=ANSWER_SYSTEM, max_tokens=4000, model=model,
             messages=[{"role": "user", "content": f"QUESTION: {question}\n\nMEETINGS:\n\n" + "\n".join(blocks)}],
         )
     except anthropic.APIStatusError as e:
         raise RuntimeError(f"Anthropic API error ({e.status_code}): {e}") from e
 
     data = _tool_input(ans, "answer_question") or {}
-    text = data.get("answer") or "I couldn't find an answer in those meetings."
+    text = _answer_text(data)
     citations = _verified_citations(data.get("citations"), by_id)
     return Answer(text, citations=citations, scope=_scope_line(used, len(done)))
 
@@ -351,14 +384,13 @@ def _answer_openai_compatible(question: str, *, done: list, cfg: Config, today: 
     else:
         sel_user = f"Today is {today}.\n\nMEETINGS:\n{_catalog(done)}\n\nQUESTION: {question}"
         data = _chat_json(base_url, api_key, model, SELECT_SYSTEM_JSON, sel_user, max_tokens=600)
-        picked = data.get("meeting_ids") or []
-        selected_ids = [i for i in picked if i in by_id] or [m.id for m in done[:5]]
+        selected_ids = _picked_ids(data.get("meeting_ids"), by_id) or [m.id for m in done[:5]]
 
     selected = [by_id[i] for i in selected_ids if i in by_id][:MAX_SELECTED]
     blocks, used = _build_context(selected)
 
     ans_user = f"QUESTION: {question}\n\nMEETINGS:\n\n" + "\n".join(blocks)
     data = _chat_json(base_url, api_key, model, ANSWER_SYSTEM_JSON, ans_user, max_tokens=4000)
-    text = data.get("answer") or "I couldn't find an answer in those meetings."
+    text = _answer_text(data)
     citations = _verified_citations(data.get("citations"), by_id)
     return Answer(text, citations=citations, scope=_scope_line(used, len(done)))

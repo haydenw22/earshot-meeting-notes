@@ -283,6 +283,11 @@ class RecordPage(QWidget):
         srl.addWidget(self._field_label("Their audio (system output to capture)"))
         self.them_combo = QComboBox()
         srl.addWidget(self.them_combo)
+        # `activated` fires only for a choice made by hand, never for a
+        # selection this page made itself, so a fallback isn't mistaken for one
+        self._picked_devices: dict = {}
+        self.mic_combo.activated.connect(lambda _i: self._remember_device("mic", self.mic_combo))
+        self.them_combo.activated.connect(lambda _i: self._remember_device("them", self.them_combo))
         self.headphones = QCheckBox("I'm on headphones (skip echo cancellation)")
         self.headphones.setChecked(self.cfg.headphones_mode)
         srl.addSpacing(4)
@@ -529,14 +534,24 @@ class RecordPage(QWidget):
         if not self.is_recording():
             self._load_devices()
             self.status_label.setText("")
+            # This runs every time the page is shown again (back from another
+            # page, or "Record now" on the call prompt, which starts recording
+            # straight after). Rebuilding the pickers used to throw away the
+            # template, project and mic chosen for the meeting about to start.
             templates = self.cfg.templates or []
             self.template_box.setVisible(bool(templates))
             if templates:
+                picked = self.template_combo.currentData()
                 self.template_combo.clear()
                 self.template_combo.addItem("General (default)", "")
                 for t in templates:
                     self.template_combo.addItem(t.get("name") or "(unnamed)", t.get("name") or "")
-            self._populate_folder_combo()
+                idx = self.template_combo.findData(picked) if picked else -1
+                if idx >= 0:
+                    self.template_combo.setCurrentIndex(idx)
+            folder = self.folder_combo.currentData()
+            self._populate_folder_combo(
+                select_folder_id=folder if isinstance(folder, int) else None)
 
     def _populate_folder_combo(self, *, select_folder_id=None) -> None:
         self.folder_combo.blockSignals(True)
@@ -576,8 +591,10 @@ class RecordPage(QWidget):
         self.them_combo.clear()
         for d in loops:
             self.them_combo.addItem(d.name + ("  (default)" if d.is_default else ""), d)
-        self._select(self.mic_combo, self.cfg.mic_device_name, mics)
-        self._select(self.them_combo, self.cfg.loopback_device_name, loops)
+        self._select(self.mic_combo, self.cfg.mic_device_name, mics,
+                     picked=self._picked_devices.get("mic"))
+        self._select(self.them_combo, self.cfg.loopback_device_name, loops,
+                     picked=self._picked_devices.get("them"))
         ok = bool(mics and loops)
         self.record_btn.setEnabled(ok)
         if not ok:
@@ -585,13 +602,19 @@ class RecordPage(QWidget):
             self.status_label.setText(
                 f"No microphone or system audio source found. Check {where} sound settings.")
 
+    def _remember_device(self, which: str, combo: QComboBox) -> None:
+        d = combo.currentData()
+        if d is not None:
+            self._picked_devices[which] = d.name
+
     @staticmethod
-    def _select(combo: QComboBox, saved, devs) -> None:
-        """Pick the saved device, or the system default when the saved one
-        isn't connected (AirPods in their case), never just the first entry,
-        which can be an iPhone or a meeting app's virtual device."""
+    def _select(combo: QComboBox, saved, devs, picked=None) -> None:
+        """Pick the device chosen by hand on this page since the last
+        recording, else the saved one, else the system default when neither is
+        connected (AirPods in their case). Never just the first entry, which
+        can be an iPhone or a meeting app's virtual device."""
         default = next((d.name for d in devs if d.is_default), None)
-        for target in (saved, default):
+        for target in (picked, saved, default):
             if not target:
                 continue
             for i in range(combo.count()):
@@ -671,6 +694,7 @@ class RecordPage(QWidget):
         self.cfg.loopback_device_name = them.name
         self.cfg.headphones_mode = self.headphones.isChecked()
         self.cfg.save()
+        self._picked_devices.clear()  # saved now, so nothing left to remember
         try:
             self.recorder = DualStreamRecorder(
                 mic_index=mic.index, mic_channels=mic.channels, mic_rate=mic.default_samplerate,
@@ -859,7 +883,13 @@ class RecordPage(QWidget):
         self._bookmarks = []
         self.bookmark_count.setText("")
         repo = self.repo
-        audio_dir = meeting_dir(mid)
+        # The folder the audio was spooled into, not a fresh lookup. If the
+        # recordings drive dropped out mid-meeting the lookup falls back to the
+        # default folder (and a folder changed in Settings moves it too):
+        # finalising there "saved" an empty recording and pointed the meeting
+        # at it, leaving the real audio where salvage never looks. Finalising
+        # in place fails loudly instead, and the next launch recovers it.
+        audio_dir = getattr(recorder, "spool_dir", None) or meeting_dir(mid)
         from ..audio import writer as wr
 
         def job(progress):
@@ -953,10 +983,21 @@ class RecordPage(QWidget):
             self.status_label.setText(msg)
 
     def _idle_and_untouched(self) -> bool:
-        """Nothing in flight on this page and nothing typed for a next meeting,
-        so jumping to the finished meeting interrupts nobody."""
+        """Nothing in flight on this page, nothing typed for a next meeting and
+        no question on screen, so jumping to the finished meeting interrupts
+        nobody. (A dialog open over another meeting, "Delete this meeting?",
+        must not have the page swapped out from under it.)"""
+        from PySide6.QtWidgets import QApplication
         return (not self.is_recording() and not self.attendees.text().strip()
-                and not self.agenda.toPlainText().strip())
+                and not self.agenda.toPlainText().strip()
+                and QApplication.activeModalWidget() is None)
+
+    def _refresh_open_meeting(self, mid: int) -> None:
+        """If the meeting page is already showing this meeting, redraw it: its
+        status, notes and any error only changed in the database."""
+        detail = getattr(self.shell, "detail", None)
+        if detail is not None and getattr(detail, "meeting_id", None) == mid:
+            detail.refresh()
 
     def _on_processed(self, mid) -> None:
         self._processing.pop(int(mid), None)
@@ -964,14 +1005,17 @@ class RecordPage(QWidget):
         if self._idle_and_untouched():
             self.status_label.setText("Done.")
             self.shell.open_meeting(int(mid))
-        elif not self.is_recording():
+            return
+        self._refresh_open_meeting(int(mid))
+        if not self.is_recording():
             self.status_label.setText("Notes for your last meeting are ready.")
 
     def _on_process_failed(self, mid: int, msg: str) -> None:
         self._processing.pop(mid, None)
         self.shell.notify_data_changed()
+        self._refresh_open_meeting(mid)  # the meeting's own page says what went wrong
         if self.is_recording():
-            return  # the meeting row shows the error; don't interrupt this recording
+            return  # the meeting's page shows the error; don't interrupt this recording
         self.status_label.setText(f"Error: {msg}")
         from ..transcription.earshot_client import is_plan_block
         if is_plan_block(msg) and hasattr(self.shell, "trial_watcher"):

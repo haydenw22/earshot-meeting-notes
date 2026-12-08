@@ -176,6 +176,36 @@ def process_recording(
         raise
 
 
+def find_import(audio_dir) -> Optional[Path]:
+    """The file an imported meeting was made from (import.<ext> in its folder)."""
+    try:
+        for p in sorted(Path(audio_dir).glob("import.*")):
+            if p.is_file():
+                return p
+    except OSError:
+        pass
+    return None
+
+
+def reprocess(repo: MeetingRepository, meeting_id: int, cfg: Config, *,
+              progress: Optional[Progress] = None, summarize: bool = True) -> None:
+    """Transcribe a meeting again from whatever audio it has: the two recorded
+    channels, or the one file it was imported from.
+
+    Re-transcribe used to assume a recording. An import has no raw_me.wav, so
+    it failed at once with "recording audio not found" and turned a finished
+    meeting red, including the interrupted import whose own message says to
+    Re-transcribe."""
+    m = repo.get(meeting_id)
+    if m.audio_dir and not (Path(m.audio_dir) / writer.RAW_ME).exists():
+        src = find_import(m.audio_dir)
+        if src is not None:
+            process_imported_file(repo, meeting_id, cfg, str(src), progress=progress,
+                                  summarize=summarize)
+            return
+    process_recording(repo, meeting_id, cfg, progress=progress, summarize=summarize)
+
+
 def _summarise(repo, meeting_id, cfg, m, transcript: str, summarize: bool, progress) -> None:
     """Shared summary step for recordings and imports."""
     from ..notes import service as notes_service

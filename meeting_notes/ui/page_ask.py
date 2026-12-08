@@ -256,7 +256,8 @@ class AskPage(QWidget):
                 label = c.title or "Untitled chat"
                 if c.id == self._chat_id:
                     label = "•  " + label  # mark the one you're viewing
-                act = menu.addAction(label)
+                from .widgets import plain_label
+                act = menu.addAction(plain_label(label))
                 act.triggered.connect(lambda _=False, cid=c.id: self._load_chat(cid))
         self._history_menu = menu
         menu.popup(self.history_btn.mapToGlobal(QPoint(0, self.history_btn.height() + 4)))
@@ -412,7 +413,9 @@ class AskPage(QWidget):
                     continue
                 seen.add(key)
                 ts = f" · {c['timestamp']}" if c.get("timestamp") else ""
-                btn = QPushButton(f"{c.get('title', 'Meeting')} ({c.get('date_text', '')}){ts}")
+                from .widgets import plain_label
+                btn = QPushButton(plain_label(
+                    f"{c.get('title', 'Meeting')} ({c.get('date_text', '')}){ts}"))
                 btn.setCursor(Qt.CursorShape.PointingHandCursor)
                 btn.setToolTip(c.get("quote", ""))
                 btn.setStyleSheet(

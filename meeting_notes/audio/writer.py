@@ -32,6 +32,14 @@ SIDECAR = "spool.json"       # in-progress recording metadata (crash recovery)
 
 _BLOCK_FRAMES = 262_144      # ~5.5 s @ 48 kHz — a few MB per read, never gigabytes
 
+# A WAV file's size fields are 32-bit. Past them (the stereo meeting file gets
+# there at about 6 h 13 m, each mono file at about 12 h 25 m) the header wraps:
+# the file reads back shorter than it was written, the verification below
+# fails, and the meeting can never be saved, salvaged or transcribed. Anything
+# that would not fit is written as RF64 instead: the same format with 64-bit
+# sizes, which libsndfile (and so every reader in this app) opens like a WAV.
+_WAV_MAX_BYTES = 0xFFFF_FFFF - 65_536
+
 
 @dataclass
 class SpoolInfo:
@@ -165,7 +173,24 @@ def prepare_for_transcription_file(src_path: Path, out_path: Path) -> Path:
 # Streaming finalisation (spool .raw -> canonical WAVs)
 # ---------------------------------------------------------------------------
 
-def _stream_raw_to_wav(spool: SpoolInfo, out_tmp: Path) -> int:
+def _wav_format(frames: int, channels: int) -> str:
+    """"WAV", or "RF64" when that much 16-bit audio is too big for a WAV."""
+    return "RF64" if int(frames) * int(channels) * 2 > _WAV_MAX_BYTES else "WAV"
+
+
+def _expected_frames(spool: SpoolInfo) -> int:
+    """About how many 48 kHz frames this spool finalises to (known before
+    writing, which is when the container has to be chosen)."""
+    try:
+        raw = os.path.getsize(spool.path) if spool.path else 0
+    except OSError:
+        raw = 0
+    frames = raw // (2 * max(1, int(spool.channels)))
+    lead = max(0, int(round(float(spool.start_offset_secs or 0.0) * TARGET_RATE)))
+    return lead + int(frames * TARGET_RATE / max(1, int(spool.rate))) + TARGET_RATE  # a second of slack
+
+
+def _stream_raw_to_wav(spool: SpoolInfo, out_tmp: Path, fmt: str = "WAV") -> int:
     """Convert one raw int16 spool to a 48 kHz mono PCM_16 WAV, block by block.
     Returns the number of frames written."""
     import soxr
@@ -180,7 +205,7 @@ def _stream_raw_to_wav(spool: SpoolInfo, out_tmp: Path) -> int:
     carry = b""
     out_tmp.parent.mkdir(parents=True, exist_ok=True)
     with sf.SoundFile(str(out_tmp), "w", samplerate=TARGET_RATE, channels=1,
-                      subtype="PCM_16", format="WAV") as out:
+                      subtype="PCM_16", format=fmt) as out:
         leading_frames = max(0, int(round(float(spool.start_offset_secs or 0.0) * TARGET_RATE)))
         if leading_frames:
             left = leading_frames
@@ -229,10 +254,10 @@ def _append_silence(path: Path, frames: int) -> None:
             left -= n
 
 
-def _write_meeting_stereo(me_path: Path, them_path: Path, out_tmp: Path) -> None:
+def _write_meeting_stereo(me_path: Path, them_path: Path, out_tmp: Path, fmt: str = "WAV") -> None:
     with sf.SoundFile(str(me_path)) as a, sf.SoundFile(str(them_path)) as b, \
          sf.SoundFile(str(out_tmp), "w", samplerate=TARGET_RATE, channels=2,
-                      subtype="PCM_16", format="WAV") as out:
+                      subtype="PCM_16", format=fmt) as out:
         while True:
             la = a.read(_BLOCK_FRAMES, dtype="float32")
             lb = b.read(_BLOCK_FRAMES, dtype="float32")
@@ -254,15 +279,17 @@ def finalize_recording(spool: RecordingSpool, audio_dir: Path) -> dict:
     them_tmp = audio_dir / (RAW_THEM + ".tmp")
     meeting_tmp = audio_dir / (MEETING + ".tmp")
 
-    me_frames = _stream_raw_to_wav(spool.me, me_tmp)
-    them_frames = _stream_raw_to_wav(spool.them, them_tmp)
+    # both mono files end up as long as the longer stream (padding below)
+    mono_fmt = _wav_format(max(_expected_frames(spool.me), _expected_frames(spool.them)), 1)
+    me_frames = _stream_raw_to_wav(spool.me, me_tmp, mono_fmt)
+    them_frames = _stream_raw_to_wav(spool.them, them_tmp, mono_fmt)
 
     # Pad the shorter stream with silence so the two channels share a timeline.
     n = max(me_frames, them_frames)
     _append_silence(me_tmp, n - me_frames)
     _append_silence(them_tmp, n - them_frames)
 
-    _write_meeting_stereo(me_tmp, them_tmp, meeting_tmp)
+    _write_meeting_stereo(me_tmp, them_tmp, meeting_tmp, _wav_format(n, 2))
 
     me_path, them_path, meeting_path = audio_dir / RAW_ME, audio_dir / RAW_THEM, audio_dir / MEETING
     os.replace(me_tmp, me_path)

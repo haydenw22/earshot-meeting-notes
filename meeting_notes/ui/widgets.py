@@ -147,6 +147,13 @@ def calm_scroll_children(root) -> None:
             calm_scroll(w)
 
 
+def plain_label(text) -> str:
+    """Text for a button or a menu item that shows words someone typed (a
+    project name, a meeting title). Qt reads "&" there as "underline the next
+    letter", so "R&D" was drawn as "RD"; "&&" is how it spells a real one."""
+    return str(text or "").replace("&", "&&")
+
+
 def run_connection_test(owner, button, label, theme, probe) -> None:
     """Run a network `probe() -> bool` OFF the GUI thread and reflect the result
     in `label`. "Test connection" buttons previously called pings synchronously,

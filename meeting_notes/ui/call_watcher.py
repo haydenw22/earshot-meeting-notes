@@ -102,6 +102,10 @@ class CallToast(QWidget):
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        # Without this macOS hides the prompt while another app is in front,
+        # so it was never seen during a call and then timed out and snoozed
+        # itself (see RecordingOverlay). No effect on Windows.
+        self.setAttribute(Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow, True)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
 
         outer = QHBoxLayout(self)

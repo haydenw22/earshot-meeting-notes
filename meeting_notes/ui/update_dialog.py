@@ -201,7 +201,10 @@ class UpdateDialog(QDialog):
             self._code_update_ready(result[1])
             return
         _kind, path, signed = result
-        if sys.platform == "darwin" and self._app_busy():
+        # On every platform: the Windows installer closes the running app
+        # itself (CloseApplications), so starting it mid-meeting cut the
+        # recording off. This check used to be macOS-only.
+        if self._app_busy():
             updater.cleanup_download(path)
             self._on_failed(
                 "Finish the active recording or background task before installing the update."

@@ -213,7 +213,8 @@ class Shell(QMainWindow):
         # Live re-arrange (sidebar side change): hide before detaching, or all
         # three panes flash as ghost top-level windows. Skipped at first build
         # (nothing visible yet — and an explicit hide then would stick).
-        if self.splitter.isVisible():
+        live = self.splitter.isVisible()
+        if live:
             for pane in (self.rail, self.sidebar, self.stack):
                 pane.hide()
         self.rail.setParent(None)
@@ -240,7 +241,12 @@ class Shell(QMainWindow):
             bar.setProperty("side", side)
             bar.style().unpolish(bar)
             bar.style().polish(bar)
-        # re-parenting into the splitter re-shows both — restore the exclusivity
+        # An explicit hide() sticks: the splitter does not re-show a pane that
+        # was hidden on purpose. The sidebar and rail get their visibility set
+        # just below, but nothing ever showed the page area again, so "Show
+        # sidebar" (and moving the sidebar) left an empty window until restart.
+        if live:
+            self.stack.show()
         self._apply_sidebar_collapsed()
 
     def _on_splitter_moved(self, *_) -> None:
@@ -761,7 +767,7 @@ class Shell(QMainWindow):
                     repo.update(
                         mid, audio_dir=str(folder), duration_secs=res["duration_secs"],
                         status="Recorded",
-                        error="Recovered after an interrupted session — open it and Re-transcribe.",
+                        error="Recovered after an interrupted session. Open it and Re-transcribe.",
                     )
                     recovered.append(mid)
             return recovered
@@ -1104,8 +1110,11 @@ class Shell(QMainWindow):
         # quit. This covers the transcription/summary/import/finalise workers the
         # guard above warns about.
         uw = getattr(self, "_update_worker", None)  # the startup update-check QThread
-        if uw is not None and uw.isRunning():
-            uw.wait(3000)
+        if uw is not None and uw.isRunning() and not uw.wait(3000):
+            # Still stuck (a network that swallows the request): exiting with
+            # a live QThread makes Qt abort the process. It only does a GET.
+            uw.terminate()
+            uw.wait(1000)
         from . import update_dialog
         update_dialog.shutdown()  # join any cancelled installer download too
         workers.join_all()

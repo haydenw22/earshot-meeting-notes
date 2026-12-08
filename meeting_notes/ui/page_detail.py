@@ -279,9 +279,10 @@ class DetailPage(QWidget):
         add("check" if here else "folder", self.theme.color("text_faint"),
             "Uncategorized", lambda _=False: self._move_to_folder(None))
 
+        from .widgets import plain_label
         for f in self.repo.list_folders():
             here = m.folder_id == f.id
-            add("check" if here else "folder", f.color, f.name,
+            add("check" if here else "folder", f.color, plain_label(f.name),
                 lambda _=False, fid=f.id: self._move_to_folder(fid))
 
         add("plus", self.theme.color("text_muted"), "New project…", self._move_to_new_folder)
@@ -295,12 +296,15 @@ class DetailPage(QWidget):
 
     def _move_to_new_folder(self) -> None:
         from .folder_dialog import ask_new_folder
+        mid = self.meeting_id  # before the dialog: the page can move on while it is open
         result = ask_new_folder(self, self.theme)
-        if result is None:
+        if result is None or mid is None:
             return
         name, color = result
         folder = self.repo.create_folder(name, color)
-        self._move_to_folder(folder.id)
+        self.repo.update(mid, folder_id=folder.id)
+        self.refresh()
+        self.shell.notify_data_changed()
 
     def _meta_chip(self, text: str):
         from .widgets import make_chip
@@ -342,8 +346,37 @@ class DetailPage(QWidget):
         self.att_btn.setIcon(self.theme.icon("chevron-down" if show else "chevron-right", "text_muted", 13))
 
     # ---------- notes rendering (agenda, summary, checkbox actions, sections) ----------
+    def _error_note(self, text: str) -> QLabel:
+        """What went wrong with this meeting, in its own words."""
+        text = " ".join((text or "").split())
+        note = QLabel(text if len(text) <= 600 else text[:600].rstrip() + "…")
+        note.setObjectName("ErrorNote")
+        note.setWordWrap(True)
+        note.setTextFormat(Qt.TextFormat.PlainText)  # may quote a server's reply
+        note.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        note.setStyleSheet(
+            f"#ErrorNote{{background:{self.theme.color('danger_soft')};"
+            f"color:{self.theme.color('danger')}; border-radius:10px;"
+            f"padding:10px 12px; font-weight:600;}}")
+        return note
+
+    def _no_notes_hint(self, m) -> str:
+        if not m.transcript:
+            return "No notes yet."
+        from ..notes import service as notes_service
+        if notes_service.ready(self.cfg):
+            return "Transcribed. Choose Re-summarise from the More menu to write the notes."
+        return (f"Transcribed. {notes_service.missing_hint(self.cfg)} "
+                "Then choose Re-summarise from the More menu.")
+
     def _render_notes(self, m) -> None:
         clear_layout(self.notes_lay)
+
+        # The reason a meeting failed (or its notes did, or its audio was cut
+        # short) was saved on the row and never shown anywhere: a red "Error"
+        # chip was all you got. Not while it is still being worked on.
+        if m.error and m.status not in ("Recording", "Transcribing", "Summarizing"):
+            self.notes_lay.addWidget(self._error_note(m.error))
 
         if m.agenda and m.agenda.strip():
             self.notes_lay.addWidget(self._notes_heading("Agenda"))
@@ -354,9 +387,7 @@ class DetailPage(QWidget):
 
         notes = m.notes
         if not notes:
-            msg = ("Transcribed — add an Anthropic API key in Settings and click Re-summarise."
-                   if m.transcript else "No notes yet.")
-            lbl = QLabel(msg)
+            lbl = QLabel(self._no_notes_hint(m))
             lbl.setObjectName("Muted")
             lbl.setWordWrap(True)
             self.notes_lay.addWidget(lbl)
@@ -513,13 +544,14 @@ class DetailPage(QWidget):
         """Open the date picker for action item `idx` and persist the result."""
         if self.meeting_id is None:
             return
-        m = self.repo.get(self.meeting_id)
+        mid = self.meeting_id
+        m = self.repo.get(mid)
         actions = (m.notes or {}).get("action_items") or []
         current = actions[idx].get("due") if 0 <= idx < len(actions) else None
         from .widgets import pick_due_date
         iso, accepted = pick_due_date(self, self.theme, current)
-        if not accepted:
-            return
+        if not accepted or self.meeting_id != mid:
+            return  # the page moved to another meeting while the picker was open
         self._set_due(idx, iso)
 
     def _set_due(self, idx: int, iso_or_none: str | None) -> None:
@@ -720,9 +752,15 @@ class DetailPage(QWidget):
 
     # ---------- AI actions (prompt workbench) ----------
     def _populate_actions(self) -> None:
+        # every refresh() rebuilds this (ticking an item is a refresh): keep
+        # the action that was picked instead of snapping back to the first
+        picked = self.action_combo.currentText()
         self.action_combo.clear()
         for a in self.cfg.effective_ai_actions():
             self.action_combo.addItem(a.get("name") or "(unnamed)", a.get("prompt") or "")
+        idx = self.action_combo.findText(picked) if picked else -1
+        if idx >= 0:
+            self.action_combo.setCurrentIndex(idx)
 
     def _run_ai_action(self) -> None:
         if self.meeting_id is None:
@@ -923,31 +961,25 @@ class DetailPage(QWidget):
         repo, cfg, mid = self.repo, self.cfg, self.meeting_id
 
         def job(progress):
-            from ..pipeline.processing import process_recording
-            process_recording(repo, mid, cfg, progress=progress)
+            from ..pipeline.processing import reprocess
+            reprocess(repo, mid, cfg, progress=progress)  # a recording, or an imported file
             return mid
 
         self._run(job, "Re-processing")
 
     def _delete(self) -> None:
-        if self.meeting_id is None:
+        # Read the id BEFORE asking. A recording that finishes processing opens
+        # itself on this page, and if that happened while the question was on
+        # screen, Yes used to delete that new meeting instead of this one.
+        mid = self.meeting_id
+        if mid is None:
             return
-        if QMessageBox.question(self, "Delete meeting", "Delete this meeting and its record?") \
-                == QMessageBox.StandardButton.Yes:
-            from ..storage.deletion import delete_meeting
-            result = delete_meeting(self.repo, self.meeting_id)
-            if not result.ok:
-                # keep the meeting: reporting success while audio stays on disk
-                # would orphan sensitive files the UI no longer knows about
-                QMessageBox.warning(
-                    self, "Couldn't delete the recording files",
-                    "The meeting was kept because its files could not be deleted:\n"
-                    f"{result.error}\n\nFolder: {result.folder}\n\n"
-                    "Close anything using those files (a player, Explorer preview) "
-                    "and try again.")
-                return
+        from .delete_flow import confirm_and_delete
+        if not confirm_and_delete(self, self.repo, self.cfg, mid):
+            return
+        self.shell.notify_data_changed()
+        if self.meeting_id == mid:
             self.meeting_id = None  # avoid a stale-id KeyError on later refresh()
-            self.shell.notify_data_changed()
             self.shell.show_home()
 
     def _open_folder(self) -> None:
@@ -981,11 +1013,18 @@ class DetailPage(QWidget):
                     cfg.todoist_token, notes, meeting_title=m.title or "Untitled",
                     date_text=m.date_text)
             finally:
-                # persist the todoist ids EVEN when a mid-batch create failed —
-                # otherwise the ids created before the failure are forgotten and
-                # the next retry duplicates those tasks
+                # Persist the todoist ids EVEN when a mid-batch create failed
+                # (otherwise the next retry duplicates those tasks), but onto
+                # the notes as they are NOW: writing this copy back whole undid
+                # every tick, keep, dismiss or due date made during the send.
                 if notes:
-                    repo.update(mid, notes_json=json.dumps(notes))
+                    try:
+                        latest = repo.get(mid).notes
+                    except KeyError:
+                        latest = None  # deleted meanwhile
+                    if latest:
+                        repo.update(mid, notes_json=json.dumps(
+                            todoist.merge_sent_ids(latest, notes)))
             return sent, skipped
 
         def done(result):
@@ -1069,7 +1108,7 @@ class DetailPage(QWidget):
                 return
 
         base, token = self.cfg.cloud_api_base, self.cfg.cloud_token
-        meeting_id = self.meeting_id
+        meeting_id = m.id  # not self.meeting_id: the page can move on behind a dialog
         self.share_btn.setEnabled(False)
         self.status_label.setText("Publishing public link…")
 
@@ -1109,7 +1148,7 @@ class DetailPage(QWidget):
     def _share_unpublish(self, m) -> None:
         """Take the public page down (off the GUI thread) and forget the URL."""
         base, token = self.cfg.cloud_api_base, self.cfg.cloud_token
-        meeting_id = self.meeting_id
+        meeting_id = m.id  # not self.meeting_id: the page can move on behind a dialog
         self.share_btn.setEnabled(False)
         self.status_label.setText("Removing the public page…")
 

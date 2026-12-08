@@ -256,9 +256,10 @@ class MeetingRow(_ClickableCard):
         add("check" if here else "folder", self.theme.color("text_faint"),
             "Uncategorized", lambda _=False: self._move_to_folder(None))
 
+        from .widgets import plain_label
         for f in self.repo.list_folders():
             here = m.folder_id == f.id
-            add("check" if here else "folder", f.color, f.name,
+            add("check" if here else "folder", f.color, plain_label(f.name),
                 lambda _=False, fid=f.id: self._move_to_folder(fid))
 
         add("plus", self.theme.color("text_muted"), "New project…", self._move_to_new_folder)
@@ -277,23 +278,9 @@ class MeetingRow(_ClickableCard):
         self._move_to_folder(folder.id)
 
     def _delete(self) -> None:
-        if QMessageBox.question(
-            self, "Delete meeting", "Delete this meeting and its record?"
-        ) != QMessageBox.StandardButton.Yes:
-            return
-        from ..storage.deletion import delete_meeting
-        result = delete_meeting(self.repo, self.meeting.id)
-        if not result.ok:
-            # keep the meeting: reporting success while audio stays on disk
-            # would orphan sensitive files the UI no longer knows about
-            QMessageBox.warning(
-                self, "Couldn't delete the recording files",
-                "The meeting was kept because its files could not be deleted:\n"
-                f"{result.error}\n\nFolder: {result.folder}\n\n"
-                "Close anything using those files (a player, Explorer preview) "
-                "and try again.")
-            return
-        self.shell.notify_data_changed()  # refreshes home (this row's own list) too
+        from .delete_flow import confirm_and_delete
+        if confirm_and_delete(self, self.repo, getattr(self.shell, "cfg", None), self.meeting.id):
+            self.shell.notify_data_changed()  # refreshes home (this row's own list) too
 
 
 class HomePage(QWidget):
@@ -533,7 +520,8 @@ class HomePage(QWidget):
 
     def _filter_chip(self, name: str, count: int, value, *, icon_color: str | None = None) -> QPushButton:
         active = self._folder_filter == value
-        btn = QPushButton(f"  {name} ({count})" if icon_color else f"{name} ({count})")
+        from .widgets import plain_label
+        btn = QPushButton(plain_label(f"  {name} ({count})" if icon_color else f"{name} ({count})"))
         btn.setCursor(Qt.CursorShape.PointingHandCursor)
         if icon_color:
             btn.setIcon(icons.icon("folder", icon_color, 14))
@@ -552,7 +540,10 @@ class HomePage(QWidget):
         self.refresh()
 
     # ---------- pending action-items (to-do) ----------
-    def _gather_pending(self, meetings, limit: int = 40) -> list[dict]:
+    def _gather_pending(self, meetings, limit: int | None = None) -> list[dict]:
+        """Every accepted, still-open action item. No cap by default: the card
+        states this as the number pending and Mark all done / Clear all act on
+        exactly this list, so a cap of 40 made all three quietly wrong."""
         out: list[dict] = []
         for m in meetings:
             notes = m.notes
@@ -567,9 +558,9 @@ class HomePage(QWidget):
                     out.append({"meeting_id": m.id, "idx": i, "task": a.get("task") or "",
                                 "owner": a.get("owner"), "due": a.get("due"),
                                 "title": m.title or "Untitled"})
-            if len(out) >= limit:
+            if limit is not None and len(out) >= limit:
                 break
-        return out[:limit]
+        return out if limit is None else out[:limit]
 
     @staticmethod
     def _completion_pct(meetings) -> int | None:

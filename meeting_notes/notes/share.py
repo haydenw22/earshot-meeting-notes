@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import html as _html
 
-from ..util.dues import due_label
+from ..util.dues import due_date_text
 from .render import _bold_html
 
 _CSS = """
@@ -67,7 +67,7 @@ def to_share_payload(m, *, include_transcript: bool = False) -> dict:
             continue
         if not (a.get("confirmed", True) or a.get("done")):
             continue  # unvetted suggestion
-        due = due_label(a.get("due")) or ""
+        due = due_date_text(a.get("due"))
         actions.append({
             "task": str(a.get("task") or ""),
             "owner": str(a.get("owner") or ""),
@@ -124,7 +124,7 @@ def to_share_html(m, *, include_transcript: bool = False) -> str:
             box = "&#9745;" if done else "&#9744;"
             task = _bold_html(a.get("task") or "")
             owner = f' · <span class="owner">{_html.escape(a["owner"])}</span>' if a.get("owner") else ""
-            due = due_label(a.get("due"))
+            due = due_date_text(a.get("due"))
             due_bit = f' &middot; due {_html.escape(due)}' if due else ""
             cls = ' class="done"' if done else ""
             sug = "" if a.get("confirmed", True) or done else ' <span class="done">(suggested)</span>'

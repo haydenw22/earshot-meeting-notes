@@ -32,7 +32,12 @@ from meeting_notes.storage.repository import MeetingRepository  # noqa: E402
 from meeting_notes.ui.page_detail import DetailPage  # noqa: E402
 from meeting_notes.ui.page_home import HomePage  # noqa: E402
 from meeting_notes.ui.theme_controller import ThemeController  # noqa: E402
+from meeting_notes.util import dues  # noqa: E402
 from meeting_notes.util.dues import due_label, due_severity, parse_due  # noqa: E402
+
+
+def due_date_text(*a):
+    return dues.due_date_text(*a)
 
 
 def check(label, cond):
@@ -243,6 +248,48 @@ def main() -> int:
     repo.update(m4.id, title="M4", status="Done", notes_json=json.dumps(notes4))
     share_out = share.to_share_html(repo.get(m4.id))
     check("share HTML shows the due label", f"due {soon_label}" in share_out)
+
+    print("== anything that outlives today states the date, not a relative label ==")
+    # "Today" / "Tomorrow" / "Overdue" are only true on the day they are drawn.
+    # Copied notes, the exported file and the hosted share page are read later,
+    # where "due Tomorrow" is wrong after a day and "due Overdue" isn't a phrase.
+    today_d = _dt.date.today()
+    late = today_d - _dt.timedelta(days=3)
+    late_text = f"due {late.day} {late.strftime('%b')}"
+    notes5 = {
+        "title": "M5", "summary": "s", "attendees": [],
+        "action_items": [
+            {"task": "Was due last week", "owner": None, "done": False, "confirmed": True,
+             "due": late.isoformat()},
+            {"task": "Due today", "owner": None, "done": False, "confirmed": True,
+             "due": today_d.isoformat()},
+            {"task": "Due tomorrow", "owner": None, "done": False, "confirmed": True,
+             "due": (today_d + _dt.timedelta(days=1)).isoformat()},
+        ],
+        "sections": [],
+    }
+    m5 = repo.create(date_text="d", date_iso="2026-07-03", attendees=[])
+    repo.update(m5.id, title="M5", status="Done", notes_json=json.dumps(notes5))
+    m5 = repo.get(m5.id)
+    outputs = {
+        "clipboard HTML": render.to_html(notes5),
+        "clipboard text": render.to_plaintext(notes5),
+        "to-do markdown": render.todo_markdown(notes5),
+        "exported file": share.to_share_html(m5),
+        "share link": json.dumps(share.to_share_payload(m5)),
+    }
+    for name, out in outputs.items():
+        check(f"{name}: never 'due Overdue'", "Overdue" not in out)
+        check(f"{name}: no Today/Tomorrow to go stale", "Today" not in out and "Tomorrow" not in out)
+        check(f"{name}: the overdue item shows its date", late_text in out)
+
+    fixed = _dt.date(2026, 12, 7)
+    check("date text: day and month within the year", due_date_text("2026-07-02", fixed) == "2 Jul")
+    check("date text: year added outside the current year",
+          due_date_text("2027-01-05", fixed) == "5 Jan 2027")
+    check("date text: unparseable -> empty string", due_date_text("garbage", fixed) == "")
+    check("date text: None -> empty string", due_date_text(None, fixed) == "")
+    check("the live chips keep their relative labels", due_label("2026-12-06", fixed) == "Overdue")
 
     repo.close()
     print("\nDUE-DATE TESTS PASSED")

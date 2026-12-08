@@ -41,6 +41,38 @@ def ping(base_url: str, api_key: str = "", timeout: float = 8.0) -> bool:
         return False
 
 
+def _adapt_to_400(body: dict, resp: httpx.Response) -> bool:
+    """Change `body` to drop or rename the parameter a 400 objected to, and say
+    whether it is worth sending again. "OpenAI-compatible" covers servers that
+    disagree about three of the fields we send:
+
+    - `max_tokens`: OpenAI's reasoning models (the o-series and the GPT-5
+      family) only take `max_completion_tokens`. That limit also has to cover
+      the model's hidden reasoning, so it gets headroom: with the old figure a
+      long transcript could spend the lot thinking and return nothing.
+    - `temperature`: the same models accept only their default.
+    - `response_format`: some local servers don't implement JSON mode.
+
+    Local servers (Ollama, LM Studio...) accept the original body, so they are
+    never sent anything different."""
+    try:
+        err = resp.json().get("error")
+    except (ValueError, AttributeError):
+        err = None
+    param = str(err.get("param") or "") if isinstance(err, dict) else ""
+    message = str(err.get("message") or "") if isinstance(err, dict) else (resp.text or "")
+    if "max_tokens" in body and (param == "max_tokens" or "max_completion_tokens" in message):
+        body["max_completion_tokens"] = max(int(body.pop("max_tokens")) * 4, 8000)
+        return True
+    if "temperature" in body and (param == "temperature" or "'temperature'" in message):
+        body.pop("temperature")
+        return True
+    if "response_format" in body:
+        body.pop("response_format")
+        return True
+    return False
+
+
 def _chat(base_url: str, api_key: str, model: str, system: str, user: str,
           *, want_json: bool, max_tokens: int) -> str:
     base = (base_url or "").rstrip("/")
@@ -61,13 +93,12 @@ def _chat(base_url: str, api_key: str, model: str, system: str, user: str,
     if want_json:
         body["response_format"] = {"type": "json_object"}
     try:
-        resp = httpx.post(base + "/chat/completions", json=body, headers=headers,
-                          timeout=_timeout())
-        if resp.status_code == 400 and want_json:
-            # some servers don't implement response_format — retry without it
-            body.pop("response_format", None)
+        # One request, plus a retry for each parameter the server turns down.
+        for _attempt in range(4):
             resp = httpx.post(base + "/chat/completions", json=body, headers=headers,
                               timeout=_timeout())
+            if resp.status_code != 400 or not _adapt_to_400(body, resp):
+                break
     except httpx.HTTPError as e:
         raise LocalLLMError(f"could not reach the LLM server at {base}: {e}") from e
     if resp.status_code in (401, 403):

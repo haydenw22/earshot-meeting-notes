@@ -7,9 +7,9 @@ Flow (per the API contract):
   3. We poll POST /v1/device/poll at the server's `interval` until it returns
      status "ok" (with the device_token + email), "expired", or we time out.
 
-All network work happens on a QThread worker so the GUI never blocks. The
-servers aren't deployed yet, so connection errors show the friendly
-"not live yet" copy and let the user retry rather than crashing or hanging.
+All network work happens on a QThread worker so the GUI never blocks.
+Connection errors show the friendly "couldn't reach Earshot Plus" copy and let
+the user retry rather than crashing or hanging.
 """
 from __future__ import annotations
 

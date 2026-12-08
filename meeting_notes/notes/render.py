@@ -12,7 +12,7 @@ import html as _html
 import re as _re
 from typing import Optional
 
-from ..util.dues import due_label
+from ..util.dues import due_date_text
 
 
 def _bold_html(text: str) -> str:
@@ -52,7 +52,7 @@ def to_html(notes: dict, *, title: str = "", date_text: str = "", attendees: Opt
             box = "&#9745;" if a.get("done") else "&#9744;"  # ☑ / ☐
             task = _bold_html(a.get("task") or "")
             owner = f" — <b>{_html.escape(a['owner'])}</b>" if a.get("owner") else ""
-            due = due_label(a.get("due"))
+            due = due_date_text(a.get("due"))
             due_bit = f" &middot; due {_html.escape(due)}" if due else ""
             sug = ('' if a.get("confirmed", True) or a.get("done")
                    else ' <i style="color:#999;">(suggested)</i>')
@@ -87,7 +87,7 @@ def to_plaintext(notes: dict, *, title: str = "", date_text: str = "", attendees
         for a in actions:
             box = "☑" if a.get("done") else "☐"  # ☑ / ☐
             owner = f" — {a['owner']}" if a.get("owner") else ""
-            due = due_label(a.get("due"))
+            due = due_date_text(a.get("due"))
             due_bit = f" — due {due}" if due else ""
             sug = "" if a.get("confirmed", True) or a.get("done") else "  (suggested)"
             lines.append(f"  {box} {_strip_md(a.get('task') or '')}{owner}{due_bit}{sug}")
@@ -120,7 +120,7 @@ def todo_markdown(notes: dict) -> str:
         bits = []
         if a.get("owner"):
             bits.append(str(a["owner"]))
-        due = due_label(a.get("due"))
+        due = due_date_text(a.get("due"))
         if due:
             bits.append(f"due {due}")
         suffix = f" ({', '.join(bits)})" if bits else ""

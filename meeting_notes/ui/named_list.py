@@ -3,7 +3,7 @@ templates and saved AI actions. Pick from a dropdown, edit name + text, save/del
 """
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QComboBox,
     QHBoxLayout,
@@ -16,6 +16,9 @@ from PySide6.QtWidgets import (
 
 
 class NamedListManager(QWidget):
+    # the list was changed by "Save this one" or "Delete": the owner persists it
+    changed = Signal()
+
     def __init__(self, items, *, text_key="instructions", name_ph="Name", text_ph="", text_lines=4):
         super().__init__()
         self._items = [dict(i) for i in (items or [])]
@@ -86,22 +89,48 @@ class NamedListManager(QWidget):
         self.text.clear()
         self.name.setFocus()
 
-    def _save_current(self) -> None:
+    def _store(self) -> bool:
+        """Put what is in the editor into the list. True if the list changed."""
         name = self.name.text().strip()
         if not name:
-            return
+            return False
         text = self.text.toPlainText().strip()
-        for it in self._items:
-            if it.get("name") == name:
-                it[self._text_key] = text
-                break
+        idx = self.combo.currentIndex()
+        if 0 <= idx < len(self._items):
+            # editing the selected entry: retext it and/or RENAME it (matching
+            # on the name alone left the old entry behind as a duplicate)
+            cur = self._items[idx]
+            if cur.get("name") == name and (cur.get(self._text_key) or "") == text:
+                return False
+            self._items[idx] = {**cur, "name": name, self._text_key: text}
+            self._items = [it for j, it in enumerate(self._items)
+                           if j == idx or it.get("name") != name]  # renamed onto another: it wins
         else:
-            self._items.append({"name": name, self._text_key: text})
+            for it in self._items:
+                if it.get("name") == name:
+                    it[self._text_key] = text
+                    break
+            else:
+                self._items.append({"name": name, self._text_key: text})
         names = [i.get("name") for i in self._items]
         self._reload(names.index(name))
+        return True
+
+    def commit_pending(self) -> None:
+        """Take in whatever has been typed but not yet stored with "Save this
+        one". The page's own Save calls this first: it used to read the list
+        without it, so a template that was only typed was reported saved and
+        then dropped."""
+        self._store()
+
+    def _save_current(self) -> None:
+        if self.name.text().strip():
+            self._store()
+            self.changed.emit()
 
     def _delete(self) -> None:
         idx = self.combo.currentIndex()
         if 0 <= idx < len(self._items):
             self._items.pop(idx)
             self._reload(idx)
+            self.changed.emit()

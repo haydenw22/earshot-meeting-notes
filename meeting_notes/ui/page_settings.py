@@ -55,7 +55,7 @@ ONLINE_PRESETS = [
 ]
 
 # panes that edit config through the shared "Save changes" button
-_EDITABLE = {"general", "audio", "transcription", "ai"}
+_EDITABLE = {"general", "audio", "transcription", "ai", "notes"}
 
 
 class SettingsPage(QWidget):
@@ -153,6 +153,10 @@ class SettingsPage(QWidget):
         if not self._cloud_mode:
             sections.append(("transcription", "Transcription", "globe", self._transcription_pane()))
             sections.append(("ai", "AI", "sparkles", self._ai_pane()))
+        else:
+            # Plus runs transcription and the AI, so their provider panes go,
+            # but not the choices that still apply on Plus (see the pane).
+            sections.append(("notes", "Notes", "sparkles", self._plus_notes_pane()))
         sections.append(("integrations", "Integrations", "zap", self.integrations_page))
         sections.append(("about", "About", "info", self._about_pane()))
         account_sections: list[tuple[str, str, str, QWidget]] = [
@@ -447,6 +451,13 @@ class SettingsPage(QWidget):
         self.them_combo = QComboBox()
         self._fill_device_combo(self.mic_combo, dev.list_input_devices(), self.cfg.mic_device_name)
         self._fill_device_combo(self.them_combo, dev.list_loopback_devices(), self.cfg.loopback_device_name)
+        # These pickers are filled once, here. Save must only write back a
+        # picker that was changed by hand since: otherwise it stored "System
+        # default" over a saved headset that was unplugged at launch, or
+        # reverted a device the Record page saved after this pane was built.
+        self._audio_touched: set = set()
+        self.mic_combo.activated.connect(lambda _i: self._audio_touched.add("mic"))
+        self.them_combo.activated.connect(lambda _i: self._audio_touched.add("them"))
         form.addRow("Microphone", self.mic_combo)
         form.addRow("System audio", self.them_combo)
         self.monitor_combo = QComboBox()
@@ -459,6 +470,7 @@ class SettingsPage(QWidget):
         idx = max(0, self.cfg.screen_monitor - 1)
         if idx < self.monitor_combo.count():
             self.monitor_combo.setCurrentIndex(idx)
+        self.monitor_combo.activated.connect(lambda _i: self._audio_touched.add("monitor"))
         form.addRow("Screen-capture monitor", self.monitor_combo)
         cl.addLayout(form)
         lay.addWidget(card)
@@ -764,6 +776,15 @@ class SettingsPage(QWidget):
         ocl.addLayout(oform)
         lay.addWidget(oa_card)
 
+        self._add_notes_cards(lay)
+
+        lay.addStretch(1)
+        return w
+
+    def _add_notes_cards(self, lay: QVBoxLayout) -> None:
+        """Custom instructions, prep briefs, note templates and saved AI
+        actions: they shape the notes whoever provides the AI, so they sit on
+        the AI pane when self-hosting and on the Notes pane on Earshot Plus."""
         ci_card, cicl = self._card(
             "Custom instructions",
             "Append your own guidance to every AI summary (tone, perspective, British English, "
@@ -822,6 +843,44 @@ class SettingsPage(QWidget):
         actcl.addWidget(self.actions_mgr)
         lay.addWidget(act_card)
 
+        # "Save this one" and "Delete" in those two editors are final on their
+        # own; they used to change only the widget until "Save changes".
+        self.templates_mgr.changed.connect(self._persist_named_lists)
+        self.actions_mgr.changed.connect(self._persist_named_lists)
+
+    def _persist_named_lists(self) -> None:
+        self.cfg.templates = self.templates_mgr.items()
+        self.cfg.ai_actions = self.actions_mgr.items()
+        self.cfg.save()
+
+    def _plus_notes_pane(self) -> QWidget:
+        """Earshot Plus: what still applies once Plus runs transcription and
+        the AI. Hiding the two provider panes used to take all of this with
+        them, so a Plus user could not change the language (it stayed "en"),
+        the auto toggles, custom instructions, templates or AI actions without
+        signing out."""
+        w, lay = self._pane("Notes", "How your meetings are transcribed and written up on Earshot Plus.")
+
+        card, cl = self._card(
+            "Transcription and notes",
+            "Earshot Plus transcribes your meetings and writes the notes. These choices "
+            "still apply.",
+        )
+        self.language = QLineEdit(self.cfg.whisper_language)
+        self.language.setPlaceholderText("en  (blank = auto-detect)")
+        form = QFormLayout()
+        form.setSpacing(10)
+        form.addRow("Language", self.language)
+        cl.addLayout(form)
+        self.auto_transcribe = QCheckBox("Automatically transcribe when a recording stops")
+        self.auto_transcribe.setChecked(self.cfg.auto_transcribe)
+        cl.addWidget(self.auto_transcribe)
+        self.auto_summary = QCheckBox("Automatically generate notes after transcription")
+        self.auto_summary.setChecked(self.cfg.auto_summary)
+        cl.addWidget(self.auto_summary)
+        lay.addWidget(card)
+
+        self._add_notes_cards(lay)
         lay.addStretch(1)
         return w
 
@@ -900,12 +959,12 @@ class SettingsPage(QWidget):
 
     # ---------- save ----------
     def _save(self) -> None:
-        # In cloud mode the Transcription + AI panes aren't built, so their widgets
-        # don't exist — skip persisting them (Earshot Plus manages both). The
-        # underlying cfg keys are left untouched so signing out restores them.
+        # In cloud mode the Transcription + AI panes aren't built, so the
+        # provider widgets don't exist: skip persisting them (Earshot Plus
+        # manages both). The underlying cfg keys are left untouched so signing
+        # out restores them.
         if not getattr(self, "_cloud_mode", False):
             self.cfg.transcription_provider = self._provider()
-            self.cfg.whisper_language = self.language.text().strip()
             self.cfg.whisper_url = self.whisper_url.text().strip()
             self.cfg.whisper_vad_filter = self.whisper_vad.isChecked()
             self.cfg.upload_codec = self.upload_codec.currentData() or "flac"
@@ -926,16 +985,26 @@ class SettingsPage(QWidget):
             self.cfg.local_llm_base_url = self.local_base_url.text().strip()
             self.cfg.local_llm_model = self.local_model.text().strip()
             self.cfg.local_llm_api_key = self.local_key.text().strip()
-            self.cfg.brief_mode = self.brief_mode_combo.currentData() or "basic"
-            self.cfg.auto_transcribe = self.auto_transcribe.isChecked()
-            self.cfg.auto_summary = self.auto_summary.isChecked()
-            self.cfg.custom_instructions_enabled = self.ci_toggle.isChecked()
-            self.cfg.custom_instructions = self.ci_text.toPlainText().strip()
-            self.cfg.templates = self.templates_mgr.items()
-            self.cfg.ai_actions = self.actions_mgr.items()
-        self.cfg.mic_device_name = self.mic_combo.currentData()
-        self.cfg.loopback_device_name = self.them_combo.currentData()
-        self.cfg.screen_monitor = self.monitor_combo.currentData() or 1
+        # These apply whoever provides transcription and the AI, so they are
+        # saved in both modes (on Earshot Plus they live on the Notes pane).
+        self.cfg.whisper_language = self.language.text().strip()
+        self.cfg.brief_mode = self.brief_mode_combo.currentData() or "basic"
+        self.cfg.auto_transcribe = self.auto_transcribe.isChecked()
+        self.cfg.auto_summary = self.auto_summary.isChecked()
+        self.cfg.custom_instructions_enabled = self.ci_toggle.isChecked()
+        self.cfg.custom_instructions = self.ci_text.toPlainText().strip()
+        for mgr in (self.templates_mgr, self.actions_mgr):
+            mgr.commit_pending()  # typed but not yet "Save this one"-d
+        self.cfg.templates = self.templates_mgr.items()
+        self.cfg.ai_actions = self.actions_mgr.items()
+        # only the audio pickers that were changed by hand (see _audio_pane)
+        if "mic" in self._audio_touched:
+            self.cfg.mic_device_name = self.mic_combo.currentData()
+        if "them" in self._audio_touched:
+            self.cfg.loopback_device_name = self.them_combo.currentData()
+        if "monitor" in self._audio_touched:
+            self.cfg.screen_monitor = self.monitor_combo.currentData() or 1
+        self._audio_touched.clear()
         # automation + AI customisation + home + overlay
         self.cfg.show_dashboard = self.dashboard_toggle.isChecked()
         self.cfg.call_detect_enabled = self.call_detect.isChecked()

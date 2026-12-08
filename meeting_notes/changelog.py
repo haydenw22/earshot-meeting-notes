@@ -19,6 +19,91 @@ class Release:
 
 RELEASES: tuple[Release, ...] = (
     Release(
+        "0.38.1", "2026-12-08", "Todoist works again, newer AI models, and a long list of fixes",
+        (
+            ("Fixed", (
+                "Sending action items to Todoist works again. Todoist switched off the "
+                "older connection Earshot was using, so \"To Todoist\" and \"Test "
+                "connection\" had started failing for everyone. Your saved token "
+                "carries over.",
+                "Clicking \"Show sidebar\" after collapsing it, or moving the sidebar "
+                "to the other side, left the rest of the window blank until Earshot "
+                "was restarted. The page now stays where it is.",
+                "On a Mac, the recording overlay and the \"Record it with Earshot?\" "
+                "prompt disappeared whenever another app was in front, which is the "
+                "whole time you are in a call. They now stay on screen.",
+                "Earshot Plus: Settings had no way to change the transcription "
+                "language (it was stuck on English), switch automatic transcription "
+                "or notes off, or edit custom instructions, note templates and saved "
+                "AI actions. They are back, in a new Notes section.",
+                "A meeting's page now says what went wrong when transcription or "
+                "notes fail, instead of only showing a red Error label. A meeting "
+                "whose notes failed no longer tells everyone to add an Anthropic key.",
+                "With one of OpenAI's current models chosen under Settings, AI (the "
+                "GPT-5 family and the o-series), notes, AI actions and Ask Earshot "
+                "failed with an error about max_tokens or temperature. Earshot now "
+                "adjusts the request to what the model accepts. Local models (Ollama, "
+                "LM Studio) are sent exactly what they were before.",
+                "With one of Claude's newest models typed into Settings (Sonnet 5.5, "
+                "Opus 5.5), notes and Ask Earshot failed with an error about "
+                "tool_choice. Both now work on those models. The default model was "
+                "not affected.",
+                "Re-transcribe now works on imported files. It used to fail at once "
+                "and mark the meeting as an error.",
+                "Deleting a meeting that has a public link now takes the public page "
+                "down too. Before, the page stayed online and nothing in Earshot "
+                "could remove it any more.",
+                "If a recording finished processing while \"Delete this meeting?\" "
+                "was open on another meeting, Yes could delete the new one. The same "
+                "went for Stop sharing. A question now always applies to the meeting "
+                "it was asked about.",
+                "Sending to Todoist no longer undoes changes made to the action items "
+                "while it was sending (ticking one, setting a due date).",
+                "The record page keeps the template, project and microphone you "
+                "chose when you come back to it, or when you press \"Record now\" on "
+                "the call prompt.",
+                "If the recordings drive disconnected during a meeting, Stop could "
+                "save an empty recording in the default folder and lose track of the "
+                "real audio. The audio is now saved where it was recorded, and "
+                "recovered on the next launch if that folder can't be reached.",
+                "Recordings longer than about six hours could not be saved or "
+                "recovered afterwards. They now can.",
+                "Saving Settings no longer forgets your saved microphone when it was "
+                "unplugged at launch, or reverts a device chosen on the record page.",
+                "A note template or AI action typed into Settings is now saved by "
+                "either Save button. Before, \"Save changes\" said Saved and kept "
+                "nothing, and renaming one left a duplicate behind.",
+                "Libraries with more than 500 meetings now show every meeting on "
+                "Home, in projects and in search.",
+                "The to-do card stopped counting at 40. It now counts every open "
+                "item, and \"Mark all done\" and \"Clear all\" act on all of them.",
+                "Project names and meeting titles containing \"&\" (R&D, Q&A) are "
+                "shown in full on buttons and in menus.",
+                "If your computer was offline, Earshot Plus said its servers \"aren't "
+                "live yet\". It now says it couldn't reach Earshot Plus and to check "
+                "your internet connection.",
+                "Copied notes, the exported page and share links showed \"due "
+                "Overdue\" for a late action item, and \"due Today\" or \"due "
+                "Tomorrow\" that were wrong a day later. They now show the date "
+                "itself, for example \"due 3 Jul\". The to-do list inside Earshot "
+                "still says Today, Tomorrow and Overdue.",
+                "Ask Earshot on Earshot Plus now shows the time of each quote it "
+                "cites, and lists every quote instead of one per meeting. A quote "
+                "from a meeting that shares its title with another (a weekly sync) is "
+                "no longer dropped.",
+                "Ask Earshot with a local model no longer loses its sources, or "
+                "searches the wrong meetings, when the model writes meeting numbers "
+                "as text.",
+                "Windows: the system default microphone is now recognised, so it is "
+                "the one chosen when your saved microphone isn't connected.",
+                "Windows: \"Download & install\" no longer starts the installer while "
+                "a recording or transcription is running.",
+                "Quitting while the update check was stalled (a network that never "
+                "answers) could make Earshot crash on the way out.",
+            )),
+        ),
+    ),
+    Release(
         "0.38.0", "2026-11-10", "Try Earshot Plus free for 7 days, no card needed",
         (
             ("Added", (

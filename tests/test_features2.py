@@ -76,6 +76,64 @@ def main() -> int:
     finally:
         openai_llm._chat = orig
 
+    print("== openai_llm: OpenAI's current models reject max_tokens and temperature ==")
+    # Every other test stubs _chat, so the real request body was never checked.
+    # The GPT-5 family and the o-series answer 400 to `max_tokens` (they want
+    # `max_completion_tokens`) and to any temperature but the default. The only
+    # retry used to drop response_format, so notes failed on those models.
+    import httpx
+
+    def _err(req, message, param, code):
+        return httpx.Response(400, request=req, json={"error": {
+            "message": message, "type": "invalid_request_error", "param": param, "code": code}})
+
+    sent = []
+
+    def gpt5_post(url, json=None, headers=None, timeout=None):
+        req = httpx.Request("POST", url, json=json, headers=headers)
+        sent.append(dict(json))
+        if "max_tokens" in json:
+            return _err(req, "Unsupported parameter: 'max_tokens' is not supported with this model. "
+                             "Use 'max_completion_tokens' instead.", "max_tokens", "unsupported_parameter")
+        if "temperature" in json:
+            return _err(req, "Unsupported value: 'temperature' does not support 0.2 with this model. "
+                             "Only the default (1) value is supported.", "temperature", "unsupported_value")
+        return httpx.Response(200, request=req,
+                              json={"choices": [{"message": {"content": '{"ok": true}'}}]})
+
+    def ollama_post(url, json=None, headers=None, timeout=None):
+        req = httpx.Request("POST", url, json=json, headers=headers)
+        sent.append(dict(json))
+        if "response_format" in json:  # an older local server without JSON mode
+            return httpx.Response(400, request=req, json={"error": "response_format is not supported"})
+        return httpx.Response(200, request=req,
+                              json={"choices": [{"message": {"content": '{"ok": true}'}}]})
+
+    orig_post = httpx.post
+    try:
+        httpx.post = gpt5_post
+        out = openai_llm._chat("https://api.openai.com/v1", "sk-x", "gpt-5-mini", "sys", "user",
+                               want_json=True, max_tokens=4000)
+        final = sent[-1]
+        check("the request succeeds after adapting", out == '{"ok": true}')
+        check("max_tokens became max_completion_tokens",
+              "max_tokens" not in final and final.get("max_completion_tokens", 0) >= 4000)
+        check("the rejected temperature is dropped", "temperature" not in final)
+        check("JSON mode is kept (it was never the problem)",
+              final.get("response_format") == {"type": "json_object"})
+
+        sent.clear()
+        httpx.post = ollama_post
+        out = openai_llm._chat("http://localhost:11434/v1", "", "llama3.1", "sys", "user",
+                               want_json=True, max_tokens=4000)
+        final = sent[-1]
+        check("a server without JSON mode still gets its retry", out == '{"ok": true}' and len(sent) == 2)
+        check("local servers keep max_tokens and temperature",
+              final.get("max_tokens") == 4000 and final.get("temperature") == 0.2
+              and "response_format" not in final)
+    finally:
+        httpx.post = orig_post
+
     print("== notes provider dispatcher ==")
     cfg = Config()
     cfg.notes_provider = "anthropic"
@@ -141,6 +199,43 @@ def main() -> int:
         check("blank token raises", False)
     except todoist.TodoistError:
         check("blank token raises", True)
+
+    print("== todoist: the real request goes to the live API ==")
+    # Every other Todoist test stubs create_task, which is how a dead endpoint
+    # went unnoticed: Todoist shut down /rest/v2 (it answers 410 Gone) in favour
+    # of /api/v1. Drive the real httpx encoder and check where the request goes.
+    import httpx
+    seen = []
+
+    def fake_post(url, **kw):
+        req = httpx.Request("POST", url, headers=kw.get("headers"), json=kw.get("json"))
+        seen.append(req)
+        return httpx.Response(200, json={"id": "6XGgmFVcrG5RRjVr"}, request=req)
+
+    def fake_get(url, **kw):
+        req = httpx.Request("GET", url, headers=kw.get("headers"))
+        seen.append(req)
+        return httpx.Response(200, json={"results": [], "next_cursor": None}, request=req)
+
+    orig_post, orig_get = httpx.post, httpx.get
+    httpx.post, httpx.get = fake_post, fake_get
+    try:
+        tid = todoist.create_task("tok", "Send the budget sheet", "From meeting: Budget sync",
+                                  due_date="2026-07-30")
+        req = seen[-1]
+        check("create_task posts to the unified API v1",
+              str(req.url) == "https://api.todoist.com/api/v1/tasks")
+        check("task body carries content, description and due_date",
+              json.loads(req.read()) == {"content": "Send the budget sheet",
+                                         "description": "From meeting: Budget sync",
+                                         "due_date": "2026-07-30"})
+        check("bearer token sent", req.headers["authorization"] == "Bearer tok")
+        check("task id returned", tid == "6XGgmFVcrG5RRjVr")
+        check("ping authenticates against v1 projects",
+              todoist.ping("tok") and str(seen[-1].url) == "https://api.todoist.com/api/v1/projects")
+        check("nothing touches the retired REST v2", all("/rest/v2" not in str(r.url) for r in seen))
+    finally:
+        httpx.post, httpx.get = orig_post, orig_get
 
     print("== call detection helpers ==")
     fn = mic_usage.friendly_name

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import httpx
 
-from ..transcription.earshot_client import SERVERS_NOT_LIVE, CloudError, _friendly
+from ..transcription.earshot_client import CLOUD_UNREACHABLE, CloudError, _friendly
 from .earshot_llm import _post_json
 from .share import to_share_payload
 
@@ -27,7 +27,7 @@ def publish(m, *, base_url: str, token: str, include_transcript: bool = False) -
     return url
 
 
-def unpublish(meeting_id: int, *, base_url: str, token: str) -> None:
+def unpublish(meeting_id: int, *, base_url: str, token: str, timeout: float = 30.0) -> None:
     """Take the meeting's public page down. Idempotent."""
     if not token:
         raise CloudError("You're not signed in to Earshot Plus — sign in from the Account page.")
@@ -38,10 +38,10 @@ def unpublish(meeting_id: int, *, base_url: str, token: str) -> None:
         resp = httpx.delete(
             f"{base}/v1/share/{int(meeting_id)}",
             headers={"Authorization": f"Bearer {token}"},
-            timeout=httpx.Timeout(30.0, connect=15.0),
+            timeout=httpx.Timeout(timeout, connect=min(15.0, timeout)),
         )
     except (httpx.ConnectError, httpx.ConnectTimeout) as e:
-        raise CloudError(SERVERS_NOT_LIVE) from e
+        raise CloudError(CLOUD_UNREACHABLE) from e
     except httpx.HTTPError as e:
         raise CloudError(f"Could not reach Earshot Plus: {e}") from e
     if resp.status_code != 200:

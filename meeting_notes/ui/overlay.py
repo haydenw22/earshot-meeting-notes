@@ -100,6 +100,11 @@ class RecordingOverlay(QWidget):
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        # macOS hides a Qt.Tool window whenever its app is not the active one
+        # (NSWindow.hidesOnDeactivate), which is the whole time you are in the
+        # meeting app: the overlay vanished exactly when it was wanted. No
+        # effect on Windows.
+        self.setAttribute(Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow, True)
         self.setWindowOpacity(self._clamp_opacity(cfg.overlay_opacity))
         self.setCursor(Qt.CursorShape.OpenHandCursor)
         self._drag_offset: QPoint | None = None

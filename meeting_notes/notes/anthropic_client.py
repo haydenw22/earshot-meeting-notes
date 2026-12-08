@@ -49,6 +49,32 @@ TOOL = {
 }
 
 
+def create_with_tool(client, *, tool: dict, system: str, max_tokens: int, **kwargs):
+    """`messages.create` whose reply must be a call to `tool`.
+
+    Forcing the tool (tool_choice type "tool") is what guarantees one
+    structured object back, and it is what every model up to Claude Sonnet 4.6
+    and Haiku 4.5 gets. Claude Sonnet 5.5, Opus 5.5 and Fable 5.1 onwards
+    answer 400 to a forced tool call, and the model name in Settings is free
+    text, so a current model name used to break notes and Ask outright. For
+    those the request goes again with tool_choice "auto" and the instruction to
+    use the tool moved into the system prompt. They also always think before
+    answering, and that counts towards max_tokens, so the retry leaves room
+    for it rather than cutting the tool call off halfway."""
+    name = tool["name"]
+    try:
+        return client.messages.create(
+            system=system, tools=[tool], tool_choice={"type": "tool", "name": name},
+            max_tokens=max_tokens, **kwargs)
+    except anthropic.BadRequestError as e:
+        if "tool_choice" not in str(e):
+            raise
+    return client.messages.create(
+        system=f"{system}\n\nReply only by calling the {name} tool. Do not answer in plain text.",
+        tools=[tool], tool_choice={"type": "auto"},
+        max_tokens=max(max_tokens, 16000), **kwargs)
+
+
 def generate_notes(
     transcript: str,
     *,
@@ -89,12 +115,12 @@ def generate_notes(
     user = "\n".join(parts)
 
     try:
-        resp = client.messages.create(
-            model=model,
-            max_tokens=max_tokens,
+        resp = create_with_tool(
+            client,
+            tool=TOOL,
             system=system,
-            tools=[TOOL],
-            tool_choice={"type": "tool", "name": "record_meeting_notes"},
+            max_tokens=max_tokens,
+            model=model,
             messages=[{"role": "user", "content": user}],
         )
     except anthropic.APIStatusError as e:  # also covers RateLimitError (a subclass)

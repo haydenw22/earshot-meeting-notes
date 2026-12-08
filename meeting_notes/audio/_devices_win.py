@@ -28,8 +28,16 @@ def list_input_devices() -> list[AudioDevice]:
         wasapi = _wasapi_index(p)
         default_in = None
         try:
-            default_in = p.get_default_input_device_info()["index"]
-        except OSError:
+            # The list below is WASAPI-only, so the default has to be WASAPI's
+            # too. get_default_input_device_info() answers for PortAudio's
+            # default host API (MME), whose device indexes never match these:
+            # no mic was ever marked default, and "use the system default"
+            # fell through to the first one in the list.
+            if wasapi is not None:
+                default_in = p.get_host_api_info_by_type(pyaudio.paWASAPI)["defaultInputDevice"]
+            else:
+                default_in = p.get_default_input_device_info()["index"]
+        except (OSError, KeyError):
             pass
         out: list[AudioDevice] = []
         seen: set[str] = set()

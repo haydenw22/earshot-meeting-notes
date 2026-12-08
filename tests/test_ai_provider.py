@@ -322,6 +322,96 @@ def main() -> int:
     finally:
         openai_llm._chat = orig_chat
 
+    print("== Claude: models that refuse a forced tool call still produce notes and answers ==")
+    # Notes and Ask force their tool (tool_choice type "tool") so the reply is
+    # always one structured object. Claude Sonnet 5.5, Opus 5.5 and Fable 5.1+
+    # answer 400 to that, so typing a current model name into Settings broke
+    # notes and Ask outright. The model name is free text, so it has to work.
+    import anthropic
+    import httpx
+    from types import SimpleNamespace
+
+    class _Messages:
+        def __init__(self, tool_inputs):
+            self.calls = []
+            self._inputs = tool_inputs
+
+        def create(self, **kw):
+            self.calls.append(kw)
+            if kw["tool_choice"].get("type") in ("tool", "any"):
+                req = httpx.Request("POST", "https://api.anthropic.com/v1/messages")
+                msg = 'tool_choice: type "tool" and "any" are not supported for this model.'
+                raise anthropic.BadRequestError(
+                    msg, response=httpx.Response(400, request=req),
+                    body={"type": "error", "error": {"type": "invalid_request_error", "message": msg}})
+            name = kw["tools"][0]["name"]
+            return SimpleNamespace(stop_reason="tool_use", content=[
+                SimpleNamespace(type="thinking", thinking=""),
+                SimpleNamespace(type="tool_use", name=name, input=self._inputs[name]),
+            ])
+
+    fake_messages = _Messages({
+        "record_meeting_notes": {"title": "Budget sync", "summary": "Agreed the budget.",
+                                 "action_items": [], "sections": []},
+        "select_meetings": {"meeting_ids": [1]},
+        "answer_question": {"answer": "Fifty thousand.", "citations": [
+            {"meeting_id": 1, "quote": "the Q3 budget is fifty thousand dollars"}]},
+    })
+    orig_anthropic = anthropic.Anthropic
+    anthropic.Anthropic = lambda **_kw: SimpleNamespace(messages=fake_messages)
+    try:
+        notes_new = anthropic_client.generate_notes(
+            "[00:01] Me: We agreed the budget.", api_key="k", model="claude-sonnet-5-5")
+        check("notes come back on a model without forced tool calls", notes_new.title == "Budget sync")
+        retry = fake_messages.calls[-1]
+        check("the retry lets the model choose, and tells it to use the tool",
+              retry["tool_choice"] == {"type": "auto"} and "record_meeting_notes" in retry["system"])
+        check("the first attempt was still the forced call (older models are untouched)",
+              fake_messages.calls[0]["tool_choice"] == {"type": "tool", "name": "record_meeting_notes"}
+              and fake_messages.calls[0]["system"] == anthropic_client.SYSTEM_PROMPT)
+
+        claude_cfg = Config()
+        claude_cfg.notes_provider = "anthropic"
+        claude_cfg.anthropic_api_key = "k"
+        claude_cfg.anthropic_model = "claude-opus-5-5"
+        fake_messages.calls.clear()
+        ans_new = ask.answer("What was the Q3 budget?", meetings=meetings5, cfg=claude_cfg,
+                             today="2026-07-02")
+        check("Ask answers on such a model too", ans_new.text == "Fifty thousand."
+              and len(ans_new.citations) == 1)
+        check("Ask's selection survived the retry as well", ans_new.scope.startswith("Searched 1 of 5"))
+    finally:
+        anthropic.Anthropic = orig_anthropic
+
+    print("== qa/ask.py: a local model that writes ids as strings is still understood ==")
+    # Plain-JSON replies (no tool call to enforce the schema) often carry ids as
+    # "1" rather than 1. That used to match nothing: the model's pick was thrown
+    # away for "the five most recent meetings" and every citation was dropped.
+
+    def fake_chat_string_ids(base_url, api_key, model, system, user, *, want_json, max_tokens):
+        if "meeting_ids" in system:
+            return json.dumps({"meeting_ids": ["4"]})
+        return json.dumps({
+            "answer": "Sam needs more time on the report.",
+            "citations": [
+                {"meeting_id": "4", "quote": "I need more time on the report"},
+                "see meeting 4",
+                {"meeting_id": [4], "quote": "I need more time on the report"},
+            ],
+        })
+
+    openai_llm._chat = fake_chat_string_ids
+    try:
+        result_s = ask.answer("What does Sam need?", meetings=meetings5, cfg=ask_cfg, today="2026-07-02")
+        check("string id honoured for the selection (not the first-five fallback)",
+              result_s.scope.startswith("Searched 1 of 5") and "1:1 with Sam" in result_s.scope)
+        check("citation with a string id is kept", len(result_s.citations) == 1
+              and result_s.citations[0]["meeting_id"] == 4)
+        check("its timestamp is derived from the transcript",
+              result_s.citations[0]["timestamp"] == "[00:02]")
+    finally:
+        openai_llm._chat = orig_chat
+
     print("== qa/ask.py: malformed JSON triggers one retry then a clear RuntimeError ==")
     garbage_calls = []
 

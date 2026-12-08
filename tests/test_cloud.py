@@ -153,7 +153,7 @@ def main() -> int:
     finally:
         ec.httpx.post = orig_post
 
-    print("== connect error → 'servers aren't live yet' ==")
+    print("== connect error → 'check your connection' (the service is live now) ==")
 
     def connect_error_post(url, headers=None, data=None, files=None, timeout=None):
         raise httpx.ConnectError("connection refused")
@@ -163,8 +163,14 @@ def main() -> int:
         ec.transcribe(small, base_url="https://api.tryearshot.app", token="t")
         check("connect error raised", False)
     except ec.CloudError as e:
-        check("connect error shows the friendly not-live copy",
-              str(e) == ec.SERVERS_NOT_LIVE)
+        # The copy used to say the servers "aren't live yet", written before
+        # launch. They have been live for months, so the only people who see a
+        # connect error now are offline (or behind a blocked network).
+        check("an offline user is not told the service isn't live yet",
+              "live yet" not in str(e) and "internet connection" in str(e))
+        check("no em dash in the copy", "\u2014" not in str(e))
+        check("connect error uses the shared unreachable copy",
+              str(e) == ec.CLOUD_UNREACHABLE)
     finally:
         ec.httpx.post = orig_post
 
@@ -314,6 +320,40 @@ def main() -> int:
         check("only the verifiable citation survives", len(ans.citations) == 1)
         check("verified citation carries meeting_id + title",
               ans.citations[0]["meeting_id"] == 1 and ans.citations[0]["title"] == "Budget review")
+    finally:
+        earshot_llm.httpx.post = orig_llm_post
+
+    print("== ask (cloud): citations get their timestamp; repeated titles resolve by quote ==")
+    # The Ask page shows one chip per (meeting, timestamp). The cloud path left
+    # every timestamp blank, so a Plus answer citing three moments of one
+    # meeting showed a single untimed chip. And recurring meetings share a
+    # title: matching on the title alone threw away a real quote whenever the
+    # last meeting with that name wasn't the one it came from.
+    weekly = [
+        _M(7, "Weekly sync", "[00:05] Them: Welcome back.\n[01:10] Me: The launch moves to March.\n"
+                             "[02:40] Them: Pricing stays at nine dollars."),
+        _M(8, "Weekly sync", "[00:03] Them: Nothing new this week."),
+    ]
+
+    def ask_post_weekly(url, headers=None, json=None, timeout=None):
+        return _Resp(200, {
+            "answer_html": "The launch moves to March and pricing stays.",
+            "citations": [
+                {"meeting_title": "Weekly sync", "quote": "The launch moves to March"},
+                {"meeting_title": "Weekly sync", "quote": "Pricing stays at nine dollars"},
+                "not a citation object",
+                {"meeting_title": "Weekly sync", "quote": "never said anywhere"},
+            ],
+        })
+
+    earshot_llm.httpx.post = ask_post_weekly
+    try:
+        ans = qa_ask.answer("What changed?", meetings=weekly, cfg=ccfg, today="2026-07-06")
+        check("both real quotes survive a shared meeting title", len(ans.citations) == 2)
+        check("each is pinned to the meeting that holds the quote",
+              all(c["meeting_id"] == 7 for c in ans.citations))
+        check("timestamps come from the transcript line of each quote",
+              [c["timestamp"] for c in ans.citations] == ["[01:10]", "[02:40]"])
     finally:
         earshot_llm.httpx.post = orig_llm_post
 

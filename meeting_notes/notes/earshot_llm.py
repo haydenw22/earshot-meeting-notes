@@ -12,8 +12,8 @@ These routes answer 200 straight away and pad the body with whitespace until the
 model finishes (Cloudflare drops a request after 125 s of silence, and an hour
 of meeting takes about that long to summarise). JSON ignores the padding, but a
 failure after that point can't change the status, so it arrives as an
-{"error": {...}} body inside the 200. Connection errors surface the
-"servers aren't live yet" copy so nothing crashes when the base URL is
+{"error": {...}} body inside the 200. Connection errors surface the shared
+"couldn't reach Earshot Plus" copy so nothing crashes when the base URL is
 unreachable.
 """
 from __future__ import annotations
@@ -23,7 +23,7 @@ from typing import Optional
 import httpx
 from pydantic import ValidationError
 
-from ..transcription.earshot_client import SERVERS_NOT_LIVE, CloudError, _friendly, _friendly_body
+from ..transcription.earshot_client import CLOUD_UNREACHABLE, CloudError, _friendly, _friendly_body
 from .schema import MeetingNotes
 
 # The shared upstream_error copy talks about transcribing; these routes are the AI.
@@ -50,7 +50,7 @@ def _post_json(base_url: str, token: str, path: str, payload: dict) -> dict:
             timeout=_timeout(),
         )
     except (httpx.ConnectError, httpx.ConnectTimeout) as e:
-        raise CloudError(SERVERS_NOT_LIVE) from e
+        raise CloudError(CLOUD_UNREACHABLE) from e
     except httpx.HTTPError as e:
         raise CloudError(f"Could not reach Earshot Plus: {e}") from e
     if resp.status_code != 200:
