@@ -19,6 +19,19 @@ class Release:
 
 RELEASES: tuple[Release, ...] = (
     Release(
+        "0.39.1", "2026-12-09", "Notes no longer fail when the AI sends them in the wrong shape",
+        (
+            ("Fixed", (
+                "Notes for a meeting could fail with \"returned notes we couldn't read\" "
+                "and a message about sections not being a valid list. Now and then, mostly "
+                "on long meetings, the AI sends the notes' topics as a block of text instead "
+                "of a list. Earshot now reads them either way, with Earshot Plus or your own "
+                "Claude key. If a meeting already shows this error, choose Re-summarise from "
+                "the More menu.",
+            )),
+        ),
+    ),
+    Release(
         "0.39.0", "2026-12-08", "Calendar, Slack and Notion integrations",
         (
             ("New", (

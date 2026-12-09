@@ -9,9 +9,27 @@ one validated object.
 from __future__ import annotations
 
 import datetime as _dt
+import json
 from typing import Optional
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
+
+
+def _decode_json_text(v, kind: type):
+    """Undo a model quirk: on long, nested tool calls Claude sometimes sends a
+    list (or one of its objects) as JSON TEXT, e.g. sections as
+    '[{"heading": ...}]'. On 9 Dec 2026 that failed a 56-minute meeting's notes
+    with "sections Input should be a valid list". Decode such text only when it
+    is valid JSON of the expected kind; anything else is passed through for
+    pydantic to judge as before."""
+    if isinstance(v, str):
+        try:
+            decoded = json.loads(v)
+        except ValueError:
+            return v
+        if isinstance(decoded, kind):
+            return decoded
+    return v
 
 
 class ActionItem(BaseModel):
@@ -26,6 +44,11 @@ class ActionItem(BaseModel):
     # SUGGESTIONS (confirmed=False) and only become real to-dos when the user
     # accepts them. Legacy items without the key are treated as confirmed.
     confirmed: bool = Field(default=False)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _decode_text(cls, v):
+        return _decode_json_text(v, dict)
 
     @field_validator("due", mode="before")
     @classmethod
@@ -51,6 +74,16 @@ class Section(BaseModel):
     heading: str = Field(description="Short topic heading, e.g. 'Webinar Performance'.")
     bullets: list[str] = Field(default_factory=list, description="Detailed bullets; use **bold** for key figures/decisions.")
 
+    @model_validator(mode="before")
+    @classmethod
+    def _decode_text(cls, v):
+        return _decode_json_text(v, dict)
+
+    @field_validator("bullets", mode="before")
+    @classmethod
+    def _decode_bullets(cls, v):
+        return _decode_json_text(v, list)
+
 
 class MeetingNotes(BaseModel):
     title: str = Field(description="A single sentence of at most ~12 words capturing the meeting's purpose or outcome.")
@@ -58,6 +91,11 @@ class MeetingNotes(BaseModel):
     attendees: list[str] = Field(default_factory=list, description="People present, inferred from speakers and names mentioned.")
     action_items: list[ActionItem] = Field(default_factory=list)
     sections: list[Section] = Field(default_factory=list, description="The body, organised by topic.")
+
+    @field_validator("attendees", "action_items", "sections", mode="before")
+    @classmethod
+    def _decode_lists(cls, v):
+        return _decode_json_text(v, list)
 
 
 def notes_tool_schema() -> dict:
