@@ -49,10 +49,50 @@ TOOL = {
 }
 
 
-def create_with_tool(client, *, tool: dict, system: str, max_tokens: int, **kwargs):
-    """`messages.create` whose reply must be a call to `tool`.
+def _closed(schema):
+    """A copy of a JSON Schema with additionalProperties: false on every object,
+    which strict tool use requires."""
+    if isinstance(schema, list):
+        return [_closed(v) for v in schema]
+    if not isinstance(schema, dict):
+        return schema
+    out = {k: _closed(v) for k, v in schema.items()}
+    kind = out.get("type")
+    if kind == "object" or (isinstance(kind, list) and "object" in kind):
+        out["additionalProperties"] = False
+    return out
 
-    Forcing the tool (tool_choice type "tool") is what guarantees one
+
+def strict_tool(tool: dict) -> dict:
+    """`tool` with strict tool use on. Without it the API only loosely holds
+    Claude's call to the schema, and on long meetings it broke the shape: lists
+    as JSON text (9 Dec 2026), then as prose or wrapped in leaked
+    '<parameter name=...>' markup (14 Dec 2026, which failed four runs out of
+    four on that meeting). Strict mode constrains the call to the schema."""
+    return {**tool, "strict": True, "input_schema": _closed(tool["input_schema"])}
+
+
+def _about_strict(e: Exception) -> bool:
+    text = str(e).lower()
+    return "strict" in text or "structured output" in text
+
+
+def create_with_tool(client, *, tool: dict, system: str, max_tokens: int, **kwargs):
+    """`messages.create` whose reply must be a call to `tool`, with strict tool
+    use on so the call matches the tool's schema. Every model the API still
+    serves takes strict mode; should one refuse it, the call goes again as
+    before, without it."""
+    try:
+        return _create_with_tool(client, tool=strict_tool(tool), system=system,
+                                 max_tokens=max_tokens, **kwargs)
+    except anthropic.BadRequestError as e:
+        if not _about_strict(e):
+            raise
+    return _create_with_tool(client, tool=tool, system=system, max_tokens=max_tokens, **kwargs)
+
+
+def _create_with_tool(client, *, tool: dict, system: str, max_tokens: int, **kwargs):
+    """Forcing the tool (tool_choice type "tool") is what guarantees one
     structured object back, and it is what every model up to Claude Sonnet 4.6
     and Haiku 4.5 gets. Claude Sonnet 5.5, Opus 5.5 and Fable 5.1 onwards
     answer 400 to a forced tool call, and the model name in Settings is free

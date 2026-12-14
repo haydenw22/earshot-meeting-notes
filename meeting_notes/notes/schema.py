@@ -160,5 +160,5 @@ def notes_tool_schema() -> dict:
                 },
             },
         },
-        "required": ["title", "summary", "action_items", "sections"],
+        "required": ["title", "summary", "attendees", "action_items", "sections"],
     }

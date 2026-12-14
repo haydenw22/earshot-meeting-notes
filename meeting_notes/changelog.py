@@ -19,6 +19,20 @@ class Release:
 
 RELEASES: tuple[Release, ...] = (
     Release(
+        "0.39.2", "2026-12-14", "Notes stick to their format, so they stop failing",
+        (
+            ("Fixed", (
+                "Notes could still fail with \"returned notes we couldn't read\", this time "
+                "saying the attendees, action items or topics weren't a valid list. On some "
+                "long meetings the AI wrote those lists as plain text, and 0.39.1 only caught "
+                "one form of that. Earshot now has Claude keep exactly to the notes format, "
+                "so a list can't arrive as text at all. Earshot Plus already has this fix on "
+                "our side. This update brings it to your own Claude key, and to Ask. If a "
+                "meeting already shows this error, choose Re-summarise from the More menu.",
+            )),
+        ),
+    ),
+    Release(
         "0.39.1", "2026-12-09", "Notes no longer fail when the AI sends them in the wrong shape",
         (
             ("Fixed", (
